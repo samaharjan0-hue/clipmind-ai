@@ -1,3 +1,5 @@
+# Render.com Blueprint — 1-click free worldwide deploy:
+# https://render.com/deploy?repo=https://github.com/samaharjan0-hue/clipmind-ai
 services:
   - type: web
     name: clipmind-ai
@@ -6,19 +8,13 @@ services:
     plan: free
     healthCheckPath: /api/health
     envVars:
-      - key: GOOGLE_CLIENT_ID
-        sync: false
-      - key: GOOGLE_CLIENT_SECRET
-        sync: false
-      - key: GEMINI_API_KEY
-        sync: false
       - key: ALLOWED_EMAILS
         value: ""
       - key: SESSION_SECRET
         generateValue: true
       - key: DELETE_SOURCES
         value: "true"
-# Note: Render sets RENDER_EXTERNAL_URL automatically so OAuth callbacks work
-# out of the box. Upgrade plan to "starter" and add a persistent disk at
-# /app/server/data if you want clips stored permanently on the server in
-# addition to your Gmail Google Drive backup.
+# After Render deploys and gives you your live https://clipmind-ai.onrender.com URL:
+# 1. Open Render Dashboard -> clipmind-ai -> Environment and add:
+#    GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GEMINI_API_KEY
+# 2. Add https://<your-render-url>/api/auth/callback to Google Cloud OAuth Redirect URIs.

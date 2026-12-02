@@ -52,15 +52,6 @@ export default function App() {
     retry: (count, err) => !(err instanceof ApiError && err.status === 401) && count < 1,
   });
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen flex items-center justify-center text-ink-400 gap-2">
-        <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
-        <span>Starting ClipMind AI...</span>
-      </div>
-    );
-  }
-
   const authed = Boolean(user) && !(error instanceof ApiError && error.status === 401);
 
   // Auto-detect user's local timezone anywhere in the world on first sign-in
@@ -82,6 +73,15 @@ export default function App() {
       .then(() => localStorage.setItem(key, browserTz))
       .catch(() => {});
   }, [authed]);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-ink-400 gap-2">
+        <Loader2 className="h-5 w-5 animate-spin text-violet-400" />
+        <span>Starting ClipMind AI...</span>
+      </div>
+    );
+  }
 
   return (
     <Routes>

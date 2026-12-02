@@ -1,0 +1,10 @@
+server/.venv
+server/data
+server/.env
+web/node_modules
+web/dist
+web/android
+dist
+__pycache__
+*.pyc
+.git

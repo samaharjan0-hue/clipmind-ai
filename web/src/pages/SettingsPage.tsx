@@ -1,0 +1,487 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  CheckCircle2,
+  Download,
+  Globe,
+  HardDrive,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+  Save,
+  Settings as SettingsIcon,
+  Smartphone,
+  Tv,
+} from "lucide-react";
+import { api, Settings, UserProfile, WorldMeta } from "../api";
+import { usePwaInstall } from "../pwa";
+
+const FALLBACK_REGIONS = [
+  { code: "GLOBAL", name: "Worldwide (Global Mix)" },
+  { code: "US", name: "United States" },
+  { code: "GB", name: "United Kingdom" },
+  { code: "IN", name: "India" },
+  { code: "NP", name: "Nepal" },
+];
+
+const FALLBACK_LANGUAGES = [
+  { code: "auto", name: "Auto / Any Language" },
+  { code: "en", name: "English" },
+  { code: "es", name: "Spanish" },
+  { code: "hi", name: "Hindi" },
+  { code: "ne", name: "Nepali" },
+];
+
+export default function SettingsPage({ user }: { user: UserProfile }) {
+  const qc = useQueryClient();
+  const { canInstall, installed, install } = usePwaInstall();
+  const [form, setForm] = useState<Settings | null>(null);
+  const [keywordsText, setKeywordsText] = useState("");
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
+
+  const { data, isLoading } = useQuery<Settings>({
+    queryKey: ["settings"],
+    queryFn: () => api("/api/settings"),
+  });
+
+  const { data: world } = useQuery<WorldMeta>({
+    queryKey: ["world-meta"],
+    queryFn: () => api("/api/meta/world"),
+    staleTime: 60 * 60 * 1000,
+  });
+
+  const regions = world?.regions || FALLBACK_REGIONS;
+  const languages = world?.languages || FALLBACK_LANGUAGES;
+
+  useEffect(() => {
+    if (data && !form) {
+      setForm(data);
+      setKeywordsText((data.keywords || []).join(", "));
+    }
+  }, [data, form]);
+
+  const saveMut = useMutation({
+    mutationFn: (payload: Record<string, unknown>) =>
+      api<Settings>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
+    onSuccess: (updated) => {
+      setForm(updated);
+      setApiKeyInput("");
+      qc.setQueryData(["settings"], updated);
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      setSavedMsg("Settings saved successfully!");
+      setTimeout(() => setSavedMsg(""), 3500);
+    },
+    onError: (e: Error) => setSavedMsg(`Error: ${e.message}`),
+  });
+
+  const refreshChannelMut = useMutation({
+    mutationFn: () => api("/api/channel/refresh", { method: "POST" }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["me"] });
+      setSavedMsg("YouTube channel refreshed.");
+    },
+    onError: (e: Error) => setSavedMsg(`Channel error: ${e.message}`),
+  });
+
+  if (isLoading || !form) {
+    return (
+      <div className="py-20 flex justify-center text-ink-400">
+        <Loader2 className="h-5 w-5 animate-spin" />
+      </div>
+    );
+  }
+
+  function set<K extends keyof Settings>(k: K, v: Settings[K]) {
+    setForm((prev) => (prev ? { ...prev, [k]: v } : prev));
+  }
+
+  function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    if (!form) return;
+    const payload: Record<string, unknown> = {
+      ...form,
+      keywords: keywordsText
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean),
+    };
+    if (apiKeyInput.trim()) payload.gemini_api_key = apiKeyInput.trim();
+    else delete payload.gemini_api_key;
+    saveMut.mutate(payload);
+  }
+
+  return (
+    <form onSubmit={handleSave} className="space-y-6 max-w-4xl">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl lg:text-3xl font-bold tracking-tight flex items-center gap-2.5">
+            <SettingsIcon className="h-7 w-7 text-violet-400" />
+            <span>Autopilot &amp; Account Settings</span>
+          </h1>
+          <p className="text-sm text-ink-400 mt-1">
+            Configure your YouTube channel, Gemini AI key, Gmail Drive storage, and clipping rules.
+          </p>
+        </div>
+        <button type="submit" disabled={saveMut.isPending} className="btn-primary shrink-0">
+          {saveMut.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+          <span>Save Settings</span>
+        </button>
+      </div>
+
+      {savedMsg && (
+        <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/25 px-4 py-2.5 text-xs text-emerald-200 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4" />
+          <span>{savedMsg}</span>
+        </div>
+      )}
+
+      {/* Linked Gmail & YouTube Channel */}
+      <div className="card space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 font-semibold text-sm">
+            <Tv className="h-5 w-5 text-red-400" />
+            <span>Linked Gmail &amp; YouTube Channel</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => refreshChannelMut.mutate()}
+            disabled={refreshChannelMut.isPending}
+            className="btn-ghost text-xs py-1.5"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshChannelMut.isPending ? "animate-spin" : ""}`} />
+            <span>Refresh Channel</span>
+          </button>
+        </div>
+        <div className="flex items-center gap-3 rounded-xl bg-ink-950/70 p-3.5">
+          {user.channel_thumb && (
+            <img src={user.channel_thumb} alt="" className="h-11 w-11 rounded-full object-cover" />
+          )}
+          <div className="min-w-0">
+            <div className="font-semibold text-sm">{user.channel_title || "No YouTube channel detected"}</div>
+            <div className="text-xs text-ink-400">
+              Signed in as {user.email} · Upload permission:{" "}
+              <span className={user.can_upload ? "text-emerald-400" : "text-amber-300"}>
+                {user.can_upload ? "Granted" : "Re-login needed"}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Gemini API Key & Gmail Storage */}
+      <div className="card space-y-4">
+        <div className="flex items-center gap-2 font-semibold text-sm">
+          <KeyRound className="h-4 w-4 text-violet-400" />
+          <span>Gemini AI &amp; Your Gmail Storage (Google Drive)</span>
+        </div>
+
+        <div>
+          <label className="label">
+            Personal Gemini API Key {form.gemini_api_key_set ? "(Saved — paste new key to replace)" : "(Optional if set on server)"}
+          </label>
+          <input
+            type="password"
+            className="input"
+            placeholder={form.gemini_api_key_set ? "••••••••••••••••••••" : "AIza..."}
+            value={apiKeyInput}
+            onChange={(e) => setApiKeyInput(e.target.value)}
+          />
+          <p className="text-[11px] text-ink-400 mt-1">
+            Get a key from Google AI Studio (aistudio.google.com/apikey).
+          </p>
+        </div>
+
+        <label className="flex items-start gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={form.drive_backup}
+            onChange={(e) => set("drive_backup", e.target.checked)}
+            className="mt-1 accent-violet-500 h-4 w-4"
+          />
+          <div className="text-xs space-y-0.5">
+            <div className="font-semibold text-white flex items-center gap-1.5">
+              <HardDrive className="h-3.5 w-3.5 text-sky-400" />
+              <span>Automatically save every clip to my Gmail Google Drive storage</span>
+            </div>
+            <div className="text-ink-400">
+              Stores rendered MP4s in a dedicated &ldquo;ClipMind AI Clips&rdquo; folder inside your Google Drive.
+            </div>
+          </div>
+        </label>
+      </div>
+
+      {/* Automation & Video Selection */}
+      <div className="card space-y-4">
+        <div className="font-semibold text-sm">Automation &amp; Video Selection</div>
+
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className="label">Video Selection Mode</label>
+            <select
+              className="input"
+              value={form.mode}
+              onChange={(e) => set("mode", e.target.value as "auto" | "manual")}
+            >
+              <option value="auto">Automatic — AI picks trending videos daily</option>
+              <option value="manual">Manual — You choose which videos to clip</option>
+            </select>
+          </div>
+          <div>
+            <label className="label">Output Video Format</label>
+            <select
+              className="input"
+              value={form.format}
+              onChange={(e) => set("format", e.target.value as "short" | "landscape")}
+            >
+              <option value="short">YouTube Shorts (9:16 Vertical, 1080×1920)</option>
+              <option value="landscape">Standard Video (16:9 Landscape, 1920×1080)</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid sm:grid-cols-2 gap-3">
+          <ToggleRow
+            checked={form.auto_upload}
+            onChange={(v) => set("auto_upload", v)}
+            title="Auto-Post to YouTube at Peak Time"
+            desc="Automatically upload & schedule finished clips at your channel's highest-view hour."
+          />
+          <ToggleRow
+            checked={form.cc_only}
+            onChange={(v) => set("cc_only", v)}
+            title="Creative Commons Only (Safer)"
+            desc="Prefer videos licensed for reuse to minimize copyright claims."
+          />
+          <ToggleRow
+            checked={form.credit_original}
+            onChange={(v) => set("credit_original", v)}
+            title="Credit Original Creator"
+            desc="Automatically add source channel & link in the clip description."
+          />
+          <ToggleRow
+            checked={form.made_for_kids}
+            onChange={(v) => set("made_for_kids", v)}
+            title="Made for Kids"
+            desc="Mark uploaded clips as Made for Kids on YouTube."
+          />
+        </div>
+      </div>
+
+      {/* Niche, Audience & Limits */}
+      <div className="card space-y-4">
+        <div className="font-semibold text-sm">Niche, Audience &amp; Daily AI Training</div>
+
+        <div className="grid sm:grid-cols-2 gap-4">
+          <div>
+            <label className="label">Channel Niche / Topics</label>
+            <input
+              className="input"
+              value={form.niche}
+              onChange={(e) => set("niche", e.target.value)}
+              placeholder="podcasts, tech, gaming, motivation"
+            />
+          </div>
+          <div>
+            <label className="label">Extra Search Keywords (comma separated)</label>
+            <input
+              className="input"
+              value={keywordsText}
+              onChange={(e) => setKeywordsText(e.target.value)}
+              placeholder="ai news, viral moments, interviews"
+            />
+          </div>
+          <div>
+            <label className="label flex items-center gap-1.5">
+              <Globe className="h-3.5 w-3.5 text-sky-400" /> Target Audience Region
+            </label>
+            <select className="input" value={form.region} onChange={(e) => set("region", e.target.value)}>
+              {regions.map((r) => (
+                <option key={r.code} value={r.code}>
+                  {r.name} ({r.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label">Content &amp; Subtitle Language</label>
+            <select className="input" value={form.language} onChange={(e) => set("language", e.target.value)}>
+              {languages.map((l) => (
+                <option key={l.code} value={l.code}>
+                  {l.name} ({l.code})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="label flex items-center justify-between">
+              <span>Your Timezone (IANA)</span>
+              <button
+                type="button"
+                onClick={() => set("timezone", Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")}
+                className="text-[10px] text-violet-300 hover:underline normal-case"
+              >
+                Auto-detect
+              </button>
+            </label>
+            <input
+              className="input"
+              value={form.timezone}
+              onChange={(e) => set("timezone", e.target.value)}
+              placeholder="Asia/Kathmandu, America/New_York, Europe/London..."
+            />
+          </div>
+          <div>
+            <label className="label">Daily AI Self-Training Hour (0–23)</label>
+            <input
+              type="number"
+              min={0}
+              max={23}
+              className="input"
+              value={form.learning_hour}
+              onChange={(e) => set("learning_hour", Number(e.target.value))}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-2">
+          <div>
+            <label className="label">Auto Videos / Day</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              className="input"
+              value={form.daily_videos}
+              onChange={(e) => set("daily_videos", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Clips / Video</label>
+            <input
+              type="number"
+              min={1}
+              max={8}
+              className="input"
+              value={form.clips_per_video}
+              onChange={(e) => set("clips_per_video", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Max Posts / Day</label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              className="input"
+              value={form.daily_upload_limit}
+              onChange={(e) => set("daily_upload_limit", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Min Views Filter</label>
+            <input
+              type="number"
+              min={0}
+              step={5000}
+              className="input"
+              value={form.min_views}
+              onChange={(e) => set("min_views", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Min Clip Secs</label>
+            <input
+              type="number"
+              min={10}
+              max={55}
+              className="input"
+              value={form.clip_min_seconds}
+              onChange={(e) => set("clip_min_seconds", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Max Clip Secs</label>
+            <input
+              type="number"
+              min={15}
+              max={180}
+              className="input"
+              value={form.clip_max_seconds}
+              onChange={(e) => set("clip_max_seconds", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Gap Between Posts (h)</label>
+            <input
+              type="number"
+              min={1}
+              max={24}
+              className="input"
+              value={form.min_gap_hours}
+              onChange={(e) => set("min_gap_hours", Number(e.target.value))}
+            />
+          </div>
+          <div>
+            <label className="label">Scan Every (h)</label>
+            <input
+              type="number"
+              min={1}
+              max={24}
+              className="input"
+              value={form.discovery_interval_hours}
+              onChange={(e) => set("discovery_interval_hours", Number(e.target.value))}
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* One-Click App Section */}
+      <div className="card space-y-3">
+        <div className="flex items-center gap-2 font-semibold text-sm">
+          <Smartphone className="h-4 w-4 text-pink-400" />
+          <span>1-Click App Creation (PWA &amp; Android APK)</span>
+        </div>
+        <p className="text-xs text-ink-400 leading-relaxed">
+          ClipMind AI works as a full website now and can be turned into a standalone desktop/mobile app with
+          a single click — either install directly from the browser (PWA) or double-click{" "}
+          <code className="px-1.5 py-0.5 rounded bg-white/10 text-violet-300">build-app.bat</code> to generate
+          an Android APK.
+        </p>
+        {canInstall && !installed && (
+          <button type="button" onClick={() => install()} className="btn-primary text-xs">
+            <Download className="h-4 w-4" />
+            <span>Install ClipMind App Now (1-Click)</span>
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function ToggleRow({
+  checked,
+  onChange,
+  title,
+  desc,
+}: {
+  checked: boolean;
+  onChange: (v: boolean) => void;
+  title: string;
+  desc: string;
+}) {
+  return (
+    <label className="flex items-start gap-3 p-3 rounded-xl bg-white/[0.03] border border-white/5 cursor-pointer">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-1 accent-violet-500 h-4 w-4 shrink-0"
+      />
+      <div className="text-xs space-y-0.5">
+        <div className="font-semibold text-white">{title}</div>
+        <div className="text-ink-400 leading-relaxed">{desc}</div>
+      </div>
+    </label>
+  );
+}

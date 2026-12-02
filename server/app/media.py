@@ -1,0 +1,238 @@
+"""Downloading, captions/transcripts, ffmpeg helpers and caption fonts."""
+from __future__ import annotations
+
+import glob
+import json
+import logging
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Callable
+
+import httpx
+
+from . import gemini
+from .config import FONTS_DIR
+
+log = logging.getLogger("clipmind.media")
+
+
+# ------------------------------------------------------------------ ffmpeg
+def ffmpeg_exe() -> str:
+    env = os.getenv("FFMPEG_PATH")
+    if env and Path(env).exists():
+        return env
+    sys_ff = shutil.which("ffmpeg")
+    if sys_ff:
+        return sys_ff
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def run_ffmpeg(args: list[str], cwd: str | None = None) -> None:
+    cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", *args]
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        raise RuntimeError(f"ffmpeg failed: {p.stderr[-1500:]}")
+
+
+def has_filter(name: str) -> bool:
+    p = subprocess.run([ffmpeg_exe(), "-hide_banner", "-filters"], capture_output=True, text=True)
+    return re.search(rf"^\s*\S+\s+{name}\s", p.stdout, re.MULTILINE) is not None
+
+
+# ------------------------------------------------------------------ fonts
+# Free (OFL) display & multilingual Unicode fonts used for captions. Downloaded once.
+FONTS = {
+    "Anton": "https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf",
+    "Bebas Neue": "https://github.com/google/fonts/raw/main/ofl/bebasneue/BebasNeue-Regular.ttf",
+    "Luckiest Guy": "https://github.com/google/fonts/raw/main/apache/luckiestguy/LuckiestGuy-Regular.ttf",
+    "Bangers": "https://github.com/google/fonts/raw/main/ofl/bangers/Bangers-Regular.ttf",
+    "Archivo Black": "https://github.com/google/fonts/raw/main/ofl/archivoblack/ArchivoBlack-Regular.ttf",
+    "Poppins": "https://github.com/google/fonts/raw/main/ofl/poppins/Poppins-ExtraBold.ttf",
+    "Noto Sans": "https://github.com/google/fonts/raw/main/ofl/notosans/NotoSans%5Bwdth%2Cwght%5D.ttf",
+    "Noto Sans Devanagari": "https://github.com/google/fonts/raw/main/ofl/notosansdevanagari/NotoSansDevanagari%5Bwdth%2Cwght%5D.ttf",
+}
+
+
+def ensure_fonts() -> list[str]:
+    ok: list[str] = []
+    for name, url in FONTS.items():
+        dest = FONTS_DIR / url.rsplit("/", 1)[-1]
+        if not dest.exists():
+            try:
+                r = httpx.get(url, follow_redirects=True, timeout=60)
+                r.raise_for_status()
+                dest.write_bytes(r.content)
+            except Exception as e:
+                log.warning("Font %s unavailable: %s", name, e)
+                continue
+        ok.append(name)
+    return ok or ["Arial"]
+
+
+def available_fonts() -> list[str]:
+    have = [n for n, u in FONTS.items() if (FONTS_DIR / u.rsplit("/", 1)[-1]).exists()]
+    return have or ["Arial"]
+
+
+# ------------------------------------------------------------------ download
+def video_url(video_id_or_url: str) -> str:
+    if video_id_or_url.startswith("http"):
+        return video_id_or_url
+    return f"https://www.youtube.com/watch?v={video_id_or_url}"
+
+
+def extract_video_id(url: str) -> str | None:
+    m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([\w-]{11})", url)
+    if m:
+        return m.group(1)
+    return url if re.fullmatch(r"[\w-]{11}", url) else None
+
+
+def download(url: str, workdir: Path, on_progress: Callable[[float], None] | None = None) -> tuple[Path, dict]:
+    from yt_dlp import YoutubeDL
+
+    def hook(d: dict) -> None:
+        if on_progress and d.get("status") == "downloading":
+            total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+            if total:
+                on_progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
+
+    opts = {
+        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+        "outtmpl": str(workdir / "source.%(ext)s"),
+        "merge_output_format": "mp4",
+        "ffmpeg_location": ffmpeg_exe(),
+        "noplaylist": True,
+        "quiet": True,
+        "noprogress": True,
+        "progress_hooks": [hook],
+    }
+    with YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+    files = sorted(glob.glob(str(workdir / "source.*")), key=os.path.getsize, reverse=True)
+    files = [f for f in files if not f.endswith((".part", ".json3", ".vtt"))]
+    if not files:
+        raise RuntimeError("Download failed - no video file produced")
+    keep = {k: info.get(k) for k in ("id", "title", "channel", "uploader", "duration", "language",
+                                       "description", "tags", "heatmap", "webpage_url", "license")}
+    return Path(files[0]), keep
+
+
+# ------------------------------------------------------------------ transcripts
+Word = dict  # {"w": str, "s": float, "e": float}
+
+
+def youtube_captions(url: str, workdir: Path, lang: str) -> list[Word] | None:
+    """Word-level timings from YouTube captions (fast, free)."""
+    from yt_dlp import YoutubeDL
+
+    base = (lang or "en").split("-")[0].lower()
+    langs = ["orig", "en", ".*"] if base == "auto" else [f"{base}-orig", base, f"{base}.*"]
+    opts = {
+        "skip_download": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "subtitleslangs": langs,
+        "subtitlesformat": "json3",
+        "outtmpl": str(workdir / "subs.%(ext)s"),
+        "quiet": True,
+        "noprogress": True,
+    }
+    try:
+        with YoutubeDL(opts) as ydl:
+            ydl.extract_info(url, download=True)
+    except Exception as e:
+        log.info("captions unavailable: %s", e)
+    files = sorted(glob.glob(str(workdir / "subs*.json3")), key=lambda f: ("orig" not in f, len(f)))
+    for f in files:
+        words = _parse_json3(Path(f))
+        if len(words) > 20:
+            return words
+    return None
+
+
+def _parse_json3(path: Path) -> list[Word]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    words: list[Word] = []
+    for ev in data.get("events", []):
+        segs = ev.get("segs")
+        if not segs or "tStartMs" not in ev:
+            continue
+        t0 = ev["tStartMs"] / 1000
+        dur = ev.get("dDurationMs", 0) / 1000
+        parts = [(t0 + s.get("tOffsetMs", 0) / 1000, s.get("utf8", "")) for s in segs]
+        for i, (st, txt) in enumerate(parts):
+            for tok in txt.replace("\n", " ").split():
+                words.append({"w": tok, "s": round(st, 2), "e": round(st + 0.4, 2), "_end": t0 + dur})
+    words.sort(key=lambda w: w["s"])
+    # de-duplicate rolling captions & fix end times
+    clean: list[Word] = []
+    for w in words:
+        if clean and abs(clean[-1]["s"] - w["s"]) < 0.01 and clean[-1]["w"] == w["w"]:
+            continue
+        clean.append(w)
+    for i, w in enumerate(clean):
+        nxt = clean[i + 1]["s"] if i + 1 < len(clean) else w.pop("_end", w["s"] + 0.5)
+        w.pop("_end", None)
+        w["e"] = round(max(w["s"] + 0.08, min(nxt, w["s"] + 1.2)), 2)
+    return [w for w in clean if w["w"] not in ("[Music]", "[Applause]")]
+
+
+def gemini_transcript(user_id: str, video: Path, workdir: Path, start: float = 0, length: float | None = None) -> list[Word]:
+    """Transcribe audio with Gemini (fallback when no captions exist)."""
+    audio = workdir / f"audio_{int(start)}.mp3"
+    args = ["-ss", str(start)] if start else []
+    args += ["-i", str(video)]
+    if length:
+        args += ["-t", str(length)]
+    run_ffmpeg([*args, "-vn", "-ac", "1", "-ar", "16000", "-b:a", "48k", str(audio)])
+    f = gemini.upload_file(user_id, str(audio))
+    try:
+        prompt = (
+            "Transcribe this audio verbatim in its original language. Split into short segments "
+            "of 2-6 seconds. Times are seconds from the start of the audio. Return JSON: "
+            '{"segments":[{"start":0.0,"end":3.2,"text":"..."}]}'
+        )
+        data, _ = gemini.generate_json(user_id, prompt, files=[f], temperature=0.1)
+    finally:
+        gemini.delete_file(user_id, f)
+    words: list[Word] = []
+    for seg in data.get("segments", []):
+        try:
+            s, e, text = float(seg["start"]) + start, float(seg["end"]) + start, str(seg["text"])
+        except (KeyError, ValueError, TypeError):
+            continue
+        toks = text.split()
+        if not toks or e <= s:
+            continue
+        total = sum(len(t) + 1 for t in toks)
+        t = s
+        for tok in toks:
+            d = (e - s) * (len(tok) + 1) / total
+            words.append({"w": tok, "s": round(t, 2), "e": round(t + d, 2)})
+            t += d
+    return words
+
+
+def transcript_lines(words: list[Word], every: float = 8.0) -> str:
+    """Compact '[mm:ss.s] text' lines for prompts."""
+    lines, cur, t0 = [], [], None
+    for w in words:
+        if t0 is None:
+            t0 = w["s"]
+        cur.append(w["w"])
+        if w["e"] - t0 >= every or w["w"].endswith((".", "?", "!")) and w["e"] - t0 > 3:
+            lines.append(f"[{t0:.1f}] {' '.join(cur)}")
+            cur, t0 = [], None
+    if cur:
+        lines.append(f"[{t0:.1f}] {' '.join(cur)}")
+    return "\n".join(lines)
+
+
+def thumbnail(video: Path, out: Path, at: float = 1.0) -> None:
+    run_ffmpeg(["-ss", str(at), "-i", str(video), "-frames:v", "1", "-vf", "scale=540:-2", "-q:v", "4", str(out)])

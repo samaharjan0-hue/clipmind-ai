@@ -1,0 +1,174 @@
+"""The end-to-end clipping pipeline: download -> transcript -> AI highlight
+picking -> unique styled render -> Drive backup -> YouTube peak-time posting."""
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import time
+import traceback
+from datetime import datetime, timezone
+
+from . import db, google_api, peak
+from .config import CLIPS_DIR, DELETE_SOURCES, WORK_DIR
+from .highlights import find_highlights
+from .media import available_fonts, download, gemini_transcript, thumbnail, video_url, youtube_captions
+from .render import render_clip
+from .styles import choose_style
+
+log = logging.getLogger("clipmind.pipeline")
+
+
+def _set(job_id: int, status: str, progress: int, message: str) -> None:
+    db.update("jobs", job_id, status=status, progress=progress, message=message, updated_at=time.time())
+
+
+def enqueue(user_id: str, *, video_id: str | None = None, url: str | None = None,
+            title: str | None = None, candidate_id: int | None = None, trigger: str = "manual") -> int:
+    if candidate_id:
+        db.update("candidates", candidate_id, status="queued")
+    jid = db.execute(
+        "INSERT INTO jobs(user_id,candidate_id,video_id,source_url,title,trigger,status,progress,message,created_at,updated_at)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (user_id, candidate_id, video_id, url, title, trigger, "queued", 0, "Waiting in queue", time.time(), time.time()),
+    )
+    db.log_activity(user_id, "job", f"Queued for clipping: {title or url or video_id}")
+    return jid
+
+
+def process_job(job_id: int) -> None:
+    job = db.one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if not job:
+        return
+    uid = job["user_id"]
+    s = db.get_settings(uid)
+    workdir = WORK_DIR / f"job_{job_id}"
+    workdir.mkdir(parents=True, exist_ok=True)
+    out_dir = CLIPS_DIR / uid
+    out_dir.mkdir(parents=True, exist_ok=True)
+    url = video_url(job["source_url"] or job["video_id"])
+    try:
+        _set(job_id, "downloading", 3, "Downloading source video")
+        last = [0.0]
+
+        def prog(f: float) -> None:
+            if f - last[0] > 0.05:
+                last[0] = f
+                _set(job_id, "downloading", 3 + int(f * 27), f"Downloading source video {int(f * 100)}%")
+
+        source, info = download(url, workdir, prog)
+        db.update("jobs", job_id, title=info.get("title"), video_id=info.get("id"))
+
+        _set(job_id, "transcribing", 32, "Reading captions")
+        words = youtube_captions(url, workdir, info.get("language") or s["language"])
+        if not words:
+            _set(job_id, "transcribing", 36, "No captions found - transcribing with Gemini")
+            words = gemini_transcript(uid, source, workdir)
+        if not words:
+            raise RuntimeError("Could not get a transcript for this video")
+
+        _set(job_id, "analyzing", 48, "Gemini is finding the most viral moments")
+        clips = find_highlights(uid, info, words)
+        if not clips:
+            raise RuntimeError("Gemini found no clip-worthy moments")
+
+        fonts = available_fonts()
+        made: list[int] = []
+        for i, c in enumerate(clips, 1):
+            _set(job_id, "rendering", 50 + int(40 * (i - 1) / len(clips)),
+                 f"Rendering clip {i}/{len(clips)} with subtitles & clean audio")
+            style, sig = choose_style(uid, c["mood"], fonts, s["format"])
+            name = f"clip_{job_id}_{i}_{int(time.time())}"
+            out = out_dir / f"{name}.mp4"
+            render_clip(source, c, words, style, s["format"], workdir, out, i)
+            thumb = out_dir / f"{name}.jpg"
+            try:
+                thumbnail(out, thumb, at=min(1.5, (c["end"] - c["start"]) / 2))
+            except Exception:
+                thumb = None
+            cid = db.execute(
+                "INSERT INTO clips(user_id,job_id,video_id,source_title,source_channel,start,end,title,description,"
+                "hashtags,hook,mood,viral_score,why,style,style_sig,file_path,thumb_path,status,created_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (uid, job_id, info.get("id"), info.get("title"), info.get("channel") or info.get("uploader"),
+                 c["start"], c["end"], c["title"], c["description"], json.dumps(c["hashtags"]), c["hook"],
+                 c["mood"], c["viral_score"], c["why"], json.dumps(style), sig, str(out),
+                 str(thumb) if thumb else None, "ready", time.time()),
+            )
+            made.append(cid)
+
+        _set(job_id, "publishing", 92, "Saving & scheduling clips")
+        user = db.one("SELECT channel_id FROM users WHERE id=?", (uid,))
+        for cid in made:
+            if s.get("drive_backup"):
+                try:
+                    backup_to_drive(cid)
+                except Exception as e:
+                    log.warning("Drive backup failed: %s", e)
+            if s.get("auto_upload") and user and user["channel_id"]:
+                try:
+                    publish_clip(cid, "peak")
+                except Exception as e:
+                    db.update("clips", cid, error=str(e)[:500])
+        if job["candidate_id"]:
+            db.update("candidates", job["candidate_id"], status="clipped")
+        _set(job_id, "done", 100, f"Created {len(made)} clips")
+        db.log_activity(uid, "clips", f"Created {len(made)} clips from \"{info.get('title')}\"")
+    except Exception as e:
+        log.error("job %s failed: %s\n%s", job_id, e, traceback.format_exc())
+        db.update("jobs", job_id, status="failed", error=str(e)[:1500], message="Failed", updated_at=time.time())
+        if job["candidate_id"]:
+            db.update("candidates", job["candidate_id"], status="new")
+        db.log_activity(uid, "error", f"Clipping failed: {str(e)[:200]}")
+    finally:
+        if DELETE_SOURCES:
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def build_description(clip: dict, settings: dict) -> str:
+    tags = db.loads(clip["hashtags"], [])
+    parts = [clip.get("description") or "", "", " ".join(tags)]
+    if settings.get("credit_original") and clip.get("video_id"):
+        parts += ["", f"Credit: \"{clip.get('source_title')}\" by {clip.get('source_channel')}",
+                  f"https://www.youtube.com/watch?v={clip['video_id']}"]
+    return "\n".join(parts).strip()
+
+
+def publish_clip(clip_id: int, when: str = "peak") -> dict:
+    """when = 'peak' (AI picks peak time), 'now', or an ISO datetime."""
+    clip = db.one("SELECT * FROM clips WHERE id=?", (clip_id,))
+    if not clip:
+        raise ValueError("Clip not found")
+    if clip["youtube_id"]:
+        raise ValueError("Clip already uploaded")
+    uid = clip["user_id"]
+    s = db.get_settings(uid)
+    publish_at: str | None
+    if when == "now":
+        publish_at = None
+    elif when == "peak":
+        publish_at = peak.next_slot(uid).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    else:
+        dt = datetime.fromisoformat(when.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        publish_at = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    tags = db.loads(clip["hashtags"], [])
+    yt_id = google_api.upload_video(
+        uid, clip["file_path"], clip["title"], build_description(clip, s), tags,
+        publish_at, made_for_kids=bool(s.get("made_for_kids")),
+    )
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    db.update("clips", clip_id, youtube_id=yt_id, status="scheduled" if publish_at else "published",
+              publish_at=publish_at or now_iso, error=None)
+    db.log_activity(uid, "upload", f"Uploaded \"{clip['title']}\" - "
+                    + (f"goes live {publish_at}" if publish_at else "live now"))
+    return {"youtube_id": yt_id, "publish_at": publish_at}
+
+
+def backup_to_drive(clip_id: int) -> str:
+    clip = db.one("SELECT * FROM clips WHERE id=?", (clip_id,))
+    safe = "".join(ch for ch in clip["title"] if ch.isalnum() or ch in " -_")[:60]
+    fid = google_api.drive_upload(clip["user_id"], clip["file_path"], f"{safe}.mp4")
+    db.update("clips", clip_id, drive_file_id=fid)
+    return fid

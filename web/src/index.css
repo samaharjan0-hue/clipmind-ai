@@ -1,0 +1,66 @@
+@import "tailwindcss";
+
+@theme {
+  --color-ink-950: #07070d;
+  --color-ink-900: #0b0b14;
+  --color-ink-800: #12121f;
+  --color-ink-700: #1a1a2b;
+  --color-ink-600: #26263b;
+  --color-ink-400: #8a8aa8;
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  @apply bg-ink-900 text-slate-100 antialiased;
+  background-image:
+    radial-gradient(60rem 30rem at 10% -10%, rgba(139, 92, 246, 0.12), transparent 60%),
+    radial-gradient(50rem 30rem at 110% 0%, rgba(236, 72, 153, 0.1), transparent 60%);
+  background-attachment: fixed;
+}
+
+.card {
+  @apply rounded-2xl border border-white/5 bg-ink-800/80 backdrop-blur p-5 shadow-xl shadow-black/20;
+}
+
+.btn,
+.btn-primary,
+.btn-ghost,
+.btn-danger {
+  @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+}
+.btn-primary {
+  @apply bg-gradient-to-r from-violet-500 to-pink-500 text-white hover:brightness-110 shadow-lg shadow-violet-500/20;
+}
+.btn-ghost {
+  @apply bg-white/5 text-slate-200 hover:bg-white/10;
+}
+.btn-danger {
+  @apply bg-red-500/15 text-red-300 hover:bg-red-500/25;
+}
+
+.input {
+  @apply w-full rounded-xl border border-white/10 bg-ink-900/80 px-3 py-2 text-sm outline-none focus:border-violet-400/60 focus:ring-2 focus:ring-violet-500/20;
+}
+
+.label {
+  @apply mb-1 block text-xs font-medium uppercase tracking-wide text-ink-400;
+}
+
+.gradient-text {
+  @apply bg-gradient-to-r from-violet-400 via-fuchsia-400 to-pink-400 bg-clip-text text-transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #26263b;
+  border-radius: 8px;
+}

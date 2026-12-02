@@ -1,0 +1,11 @@
+server/.env
+server/.venv/
+server/data/
+server/**/__pycache__/
+*.pyc
+web/node_modules/
+web/dist/
+web/android/
+dist/
+tools/
+.DS_Store

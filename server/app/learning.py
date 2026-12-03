@@ -63,6 +63,8 @@ Return ONLY JSON (no prose) with this shape:
 "best_posting_hours_local":[18,19], "viewer_insights":["what this audience wants to watch"],
 "avoid":["things to avoid"], "policy_notes":["..."]}}"""
     data, sources = gemini.generate_json(user_id, prompt, search=True, temperature=0.4)
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data = data[0]
     if not isinstance(data, dict):
         raise gemini.GeminiError("Learning returned unexpected data")
     # keep long-term knowledge: merge a few lasting insights from previous days

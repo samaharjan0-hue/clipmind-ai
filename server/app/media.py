@@ -339,7 +339,10 @@ def gemini_transcript(user_id: str, video: Path, workdir: Path, start: float = 0
     finally:
         gemini.delete_file(user_id, f)
     words: list[Word] = []
-    for seg in data.get("segments", []):
+    segs = data.get("segments", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    for seg in segs:
+        if not isinstance(seg, dict):
+            continue
         try:
             s, e, text = float(seg["start"]) + start, float(seg["end"]) + start, str(seg["text"])
         except (KeyError, ValueError, TypeError):

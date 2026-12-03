@@ -43,8 +43,29 @@ def _guard(key: str, fn, *args):
         _busy.discard(key)
 
 
+def auto_pick_if_needed(user_id: str) -> None:
+    s = db.get_settings(user_id)
+    if s.get("mode") != "auto":
+        return
+    day_start = time.time() - 24 * 3600
+    done = db.one("SELECT COUNT(*) n FROM jobs WHERE user_id=? AND trigger='auto' AND created_at>?",
+                  (user_id, day_start))["n"]
+    pending = db.one("SELECT COUNT(*) n FROM jobs WHERE user_id=? AND status NOT IN ('done','failed')",
+                     (user_id,))["n"]
+    if int(s.get("daily_videos", 2)) - done > 0 and pending == 0:
+        for c in db.query(
+            "SELECT * FROM candidates WHERE user_id=? AND status='new' AND score>=35 ORDER BY score DESC LIMIT 1",
+            (user_id,),
+        ):
+            pipeline.enqueue(user_id, video_id=c["video_id"], title=c["title"], candidate_id=c["id"], trigger="auto")
+            wake_worker()
+
+
 def run_discovery(user_id: str) -> dict | None:
-    return _guard(f"disc:{user_id}", discovery.discover, user_id)
+    res = _guard(f"disc:{user_id}", discovery.discover, user_id)
+    if res and res.get("added", 0) > 0:
+        auto_pick_if_needed(user_id)
+    return res
 
 
 def run_learning(user_id: str) -> dict | None:

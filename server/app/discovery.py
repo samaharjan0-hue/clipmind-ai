@@ -193,7 +193,8 @@ Rate every candidate 0-100 for how likely short clips cut from it will go viral 
 this audience (strong moments, emotion, curiosity, relevance, rewatchability, safe for
 monetisation). Return JSON: {{"ranked":[{{"video_id":"...","appeal":0-100,"reason":"max 20 words"}}]}}"""
     data, _ = gemini.generate_json(user_id, prompt, temperature=0.3)
-    by_id = {r.get("video_id"): r for r in data.get("ranked", []) if isinstance(r, dict)}
+    ranked = data.get("ranked", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
+    by_id = {r.get("video_id"): r for r in ranked if isinstance(r, dict)}
     for c in cands:
         r = by_id.get(c["video_id"])
         if r:

@@ -37,7 +37,7 @@ export default function ClipsPage() {
   const { data: jobs = [] } = useQuery<Job[]>({
     queryKey: ["jobs"],
     queryFn: () => api("/api/jobs"),
-    refetchInterval: 5000,
+    refetchInterval: 2000,
   });
 
   const publishMut = useMutation({
@@ -165,16 +165,26 @@ export default function ClipsPage() {
                   </span>
                 </div>
                 {j.status !== "done" && j.status !== "failed" && (
-                  <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-violet-500 to-pink-500"
-                      style={{ width: `${Math.max(5, j.progress)}%` }}
-                    />
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-300 truncate">{j.message || "Working..."}</span>
+                      <span className="font-bold text-violet-300 tabular-nums shrink-0 ml-2">
+                        {Math.min(100, Math.max(0, Math.round(j.progress || 0)))}%
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-white/10 overflow-hidden">
+                      <div
+                        className="h-full bg-gradient-to-r from-violet-500 to-pink-500 transition-all duration-500"
+                        style={{ width: `${Math.max(4, Math.min(100, j.progress || 0))}%` }}
+                      />
+                    </div>
                   </div>
                 )}
-                <div className="text-[11px] text-ink-400 line-clamp-2" title={j.error || j.message}>
-                  {j.error ? j.error : j.message}
-                </div>
+                {(j.status === "done" || j.status === "failed") && (
+                  <div className="text-[11px] text-ink-400 line-clamp-2" title={j.error || j.message}>
+                    {j.error ? j.error : j.message}
+                  </div>
+                )}
                 {(j.status === "failed" || j.status === "done") && (
                   <div className="flex items-center gap-2 pt-1">
                     {j.status === "failed" && (

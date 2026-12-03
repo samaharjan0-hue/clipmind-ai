@@ -26,7 +26,7 @@ export default function DashboardPage() {
   const { data, isLoading } = useQuery<DashboardData>({
     queryKey: ["dashboard"],
     queryFn: () => api("/api/dashboard"),
-    refetchInterval: 6000,
+    refetchInterval: 3000,
   });
 
   const clipUrlMut = useMutation({

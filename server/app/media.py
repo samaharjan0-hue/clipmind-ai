@@ -55,7 +55,14 @@ def run_ffmpeg(
 
     cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-y", *args]
     p = subprocess.Popen(
-        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+        cmd,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
     )
     deadline = time.time() + timeout
     last_emit = 0.0
@@ -65,14 +72,25 @@ def run_ffmpeg(
             if time.time() > deadline:
                 p.kill()
                 raise RuntimeError(f"Video rendering timed out after {timeout}s")
-            if line.startswith("out_time_us="):
+            sec: float | None = None
+            if line.startswith(("out_time_us=", "out_time_ms=")):
                 try:
                     us = int(line.split("=", 1)[1].strip())
-                    if us > 0 and time.time() - last_emit >= 1.5:
-                        last_emit = time.time()
-                        on_progress(min(us / (duration_s * 1_000_000.0), 0.99))
+                    if us > 0:
+                        sec = us / 1_000_000.0
                 except ValueError:
                     pass
+            elif line.startswith("out_time="):
+                tstr = line.split("=", 1)[1].strip()
+                parts = tstr.split(":")
+                if len(parts) == 3:
+                    try:
+                        sec = int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2])
+                    except ValueError:
+                        pass
+            if sec is not None and sec > 0 and time.time() - last_emit >= 1.0:
+                last_emit = time.time()
+                on_progress(min(sec / duration_s, 0.99))
         rem = max(1.0, deadline - time.time())
         _, err = p.communicate(timeout=rem)
     except subprocess.TimeoutExpired as e:

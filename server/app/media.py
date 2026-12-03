@@ -126,7 +126,9 @@ def download(
     base = _yt_base_opts(cookies_text, workdir)
     # Try resilient YouTube clients when running from cloud datacenter IPs
     client_attempts: list[list[str] | None] = (
-        [None] if base.get("cookiefile") else [["android_vr"], ["tv_embedded"], ["ios"], None]
+        [None]
+        if base.get("cookiefile")
+        else [["android_vr"], ["tv_embedded"], ["ios"], ["mweb"], ["web_creator"], None]
     )
     info = None
     last_err: Exception | None = None

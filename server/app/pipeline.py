@@ -25,6 +25,14 @@ def _set(job_id: int, status: str, progress: int, message: str) -> None:
 
 def enqueue(user_id: str, *, video_id: str | None = None, url: str | None = None,
             title: str | None = None, candidate_id: int | None = None, trigger: str = "manual") -> int:
+    # Prevent duplicate active/queued jobs for the same video
+    if video_id:
+        existing = db.one(
+            "SELECT id FROM jobs WHERE user_id=? AND video_id=? AND status NOT IN ('done','failed') LIMIT 1",
+            (user_id, video_id),
+        )
+        if existing:
+            return existing["id"]
     if candidate_id:
         db.update("candidates", candidate_id, status="queued")
     jid = db.execute(
@@ -119,7 +127,7 @@ def process_job(job_id: int) -> None:
         log.error("job %s failed: %s\n%s", job_id, e, traceback.format_exc())
         db.update("jobs", job_id, status="failed", error=str(e)[:1500], message="Failed", updated_at=time.time())
         if job["candidate_id"]:
-            db.update("candidates", job["candidate_id"], status="new")
+            db.update("candidates", job["candidate_id"], status="failed")
         db.log_activity(uid, "error", f"Clipping failed: {str(e)[:200]}")
     finally:
         if DELETE_SOURCES:

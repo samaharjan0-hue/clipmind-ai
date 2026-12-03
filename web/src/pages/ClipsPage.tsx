@@ -85,6 +85,11 @@ export default function ClipsPage() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["jobs"] }),
   });
 
+  const deleteJobMut = useMutation({
+    mutationFn: (id: number) => api(`/api/jobs/${id}`, { method: "DELETE" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["jobs"] }),
+  });
+
   function openEdit(c: Clip) {
     setEditing(c);
     setTitle(c.title);
@@ -167,13 +172,24 @@ export default function ClipsPage() {
                     />
                   </div>
                 )}
-                <div className="text-[11px] text-ink-400 truncate">
+                <div className="text-[11px] text-ink-400 line-clamp-2" title={j.error || j.message}>
                   {j.error ? j.error : j.message}
                 </div>
-                {j.status === "failed" && (
-                  <button onClick={() => retryJobMut.mutate(j.id)} className="btn-ghost py-1 px-2.5 text-[11px]">
-                    <RefreshCw className="h-3 w-3" /> Retry
-                  </button>
+                {(j.status === "failed" || j.status === "done") && (
+                  <div className="flex items-center gap-2 pt-1">
+                    {j.status === "failed" && (
+                      <button onClick={() => retryJobMut.mutate(j.id)} className="btn-ghost py-1 px-2.5 text-[11px]">
+                        <RefreshCw className="h-3 w-3" /> Retry
+                      </button>
+                    )}
+                    <button
+                      onClick={() => deleteJobMut.mutate(j.id)}
+                      className="btn-danger py-1 px-2.5 text-[11px] ml-auto"
+                      title="Remove from queue"
+                    >
+                      <Trash2 className="h-3 w-3" /> Dismiss
+                    </button>
+                  </div>
                 )}
               </div>
             ))}

@@ -8,6 +8,7 @@ import shutil
 import time
 import traceback
 from datetime import datetime, timezone
+from pathlib import Path
 
 from . import db, google_api, peak
 from .config import CLIPS_DIR, DELETE_SOURCES, WORK_DIR
@@ -54,24 +55,42 @@ def process_job(job_id: int) -> None:
     workdir.mkdir(parents=True, exist_ok=True)
     out_dir = CLIPS_DIR / uid
     out_dir.mkdir(parents=True, exist_ok=True)
-    url = video_url(job["source_url"] or job["video_id"])
+    raw_src = job["source_url"] or job["video_id"] or ""
     try:
-        _set(job_id, "downloading", 3, "Downloading source video")
-        last = [0.0]
+        local_upload = Path(raw_src) if raw_src.startswith("file://") else None
+        if raw_src.startswith("local:"):
+            local_upload = Path(raw_src[6:])
+        if local_upload and local_upload.exists():
+            _set(job_id, "downloading", 25, "Loaded uploaded video")
+            source = local_upload
+            info = {
+                "id": f"upload_{job_id}",
+                "title": job["title"] or local_upload.stem,
+                "channel": "Uploaded Video",
+                "uploader": "Uploaded Video",
+                "duration": 0,
+                "language": s["language"],
+            }
+            words = None
+        else:
+            url = video_url(raw_src)
+            _set(job_id, "downloading", 3, "Downloading source video")
+            last = [0.0]
 
-        def prog(f: float) -> None:
-            if f - last[0] > 0.05:
-                last[0] = f
-                _set(job_id, "downloading", 3 + int(f * 27), f"Downloading source video {int(f * 100)}%")
+            def prog(f: float) -> None:
+                if f - last[0] > 0.05:
+                    last[0] = f
+                    _set(job_id, "downloading", 3 + int(f * 27), f"Downloading source video {int(f * 100)}%")
 
-        cookies = (s.get("youtube_cookies") or "").strip() or None
-        source, info = download(url, workdir, prog, cookies_text=cookies)
-        db.update("jobs", job_id, title=info.get("title"), video_id=info.get("id"))
+            cookies = (s.get("youtube_cookies") or "").strip() or None
+            source, info = download(url, workdir, prog, cookies_text=cookies)
+            db.update("jobs", job_id, title=info.get("title"), video_id=info.get("id"))
 
-        _set(job_id, "transcribing", 32, "Reading captions")
-        words = youtube_captions(url, workdir, info.get("language") or s["language"], cookies_text=cookies)
+            _set(job_id, "transcribing", 32, "Reading captions")
+            words = youtube_captions(url, workdir, info.get("language") or s["language"], cookies_text=cookies)
+
         if not words:
-            _set(job_id, "transcribing", 36, "No captions found - transcribing with Gemini")
+            _set(job_id, "transcribing", 36, "Transcribing audio with Gemini AI")
             words = gemini_transcript(uid, source, workdir)
         if not words:
             raise RuntimeError("Could not get a transcript for this video")
@@ -132,6 +151,8 @@ def process_job(job_id: int) -> None:
     finally:
         if DELETE_SOURCES:
             shutil.rmtree(workdir, ignore_errors=True)
+            if raw_src.startswith("local:"):
+                Path(raw_src[6:]).unlink(missing_ok=True)
 
 
 def build_description(clip: dict, settings: dict) -> str:

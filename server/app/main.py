@@ -8,7 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,6 +24,7 @@ from .config import (
     PUBLIC_URL,
     SESSION_SECRET,
     WEB_DIST,
+    WORK_DIR,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
@@ -177,6 +178,11 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
         google_api.refresh_channel(uid)
     except Exception as e:
         log.warning("channel lookup failed: %s", e)
+    # Kick off initial trending scan & AI Brain learning automatically on first login
+    if not db.one("SELECT id FROM candidates WHERE user_id=? LIMIT 1", (uid,)):
+        _bg(scheduler.run_discovery, uid, user_id=uid, err_kind="error")
+    if not db.one("SELECT id FROM memory WHERE user_id=? LIMIT 1", (uid,)):
+        _bg(scheduler.run_learning, uid, user_id=uid, err_kind="learning_failed")
     if request.session.pop("app_login", False):
         return RedirectResponse(f"clipmind://auth?code={auth.create_login_code(uid)}")
     request.session["uid"] = uid
@@ -291,6 +297,11 @@ def activity(uid: str = Depends(current_user)):
 
 
 # ================================================================= discovery
+@app.get("/api/discover/status")
+def discover_status(uid: str = Depends(current_user)):
+    return {"running": f"disc:{uid}" in scheduler._busy}
+
+
 @app.post("/api/discover")
 def discover(uid: str = Depends(current_user)):
     _bg(scheduler.run_discovery, uid, user_id=uid, err_kind="error")
@@ -329,6 +340,30 @@ def clip_url(body: UrlIn, uid: str = Depends(current_user)):
     if not vid:
         raise HTTPException(400, "That does not look like a YouTube link")
     jid = pipeline.enqueue(uid, video_id=vid, url=media.video_url(vid), trigger="manual")
+    scheduler.wake_worker()
+    return {"job_id": jid}
+
+
+@app.post("/api/clip-upload")
+async def clip_upload(file: UploadFile = File(...), uid: str = Depends(current_user)):
+    """Upload any video file (MP4/MOV/MKV/WEBM) directly for AI clipping."""
+    suffix = Path(file.filename or "video.mp4").suffix.lower()
+    if suffix not in {".mp4", ".mov", ".mkv", ".webm", ".m4v"}:
+        raise HTTPException(400, "Please upload an MP4, MOV, MKV, or WEBM video file.")
+    up_dir = WORK_DIR / "uploads"
+    up_dir.mkdir(parents=True, exist_ok=True)
+    dest = up_dir / f"{uid}_{int(time.time())}_{secrets.token_hex(4)}{suffix}"
+    size = 0
+    with dest.open("wb") as out:
+        while chunk := await file.read(1024 * 1024):
+            size += len(chunk)
+            if size > 250 * 1024 * 1024:
+                out.close()
+                dest.unlink(missing_ok=True)
+                raise HTTPException(413, "Video too large (max 250 MB).")
+            out.write(chunk)
+    title = Path(file.filename or "Uploaded Video").stem[:100]
+    jid = pipeline.enqueue(uid, url=f"local:{dest}", title=title, trigger="upload")
     scheduler.wake_worker()
     return {"job_id": jid}
 

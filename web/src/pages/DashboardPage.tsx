@@ -13,12 +13,14 @@ import {
   Scissors,
   Sparkles,
   ThumbsUp,
+  Upload,
 } from "lucide-react";
-import { api, DashboardData, fmtDateTime, fmtNumber, fmtRelative } from "../api";
+import { api, apiUrl, DashboardData, fmtDateTime, fmtNumber, fmtRelative } from "../api";
 
 export default function DashboardPage() {
   const [url, setUrl] = useState("");
   const [feedback, setFeedback] = useState("");
+  const [uploading, setUploading] = useState(false);
   const qc = useQueryClient();
 
   const { data, isLoading } = useQuery<DashboardData>({
@@ -53,6 +55,34 @@ export default function DashboardPage() {
       qc.invalidateQueries({ queryKey: ["learning"] });
     },
   });
+
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setUploading(true);
+    setFeedback(`Uploading "${file.name}" for Gemini AI clipping...`);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(apiUrl("/api/clip-upload"), {
+        method: "POST",
+        credentials: "include",
+        body: fd,
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(d.detail || `Upload failed (${res.status})`);
+      }
+      setFeedback(`Uploaded "${file.name}"! Gemini is transcribing, picking viral moments, and rendering clips.`);
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      qc.invalidateQueries({ queryKey: ["jobs"] });
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setUploading(false);
+    }
+  }
 
   if (isLoading || !data) {
     return (
@@ -104,11 +134,24 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      {/* Quick Clip Any YouTube Link */}
+      {/* Quick Clip Any YouTube Link or Upload a Video */}
       <div className="card space-y-3">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <Scissors className="h-4 w-4 text-violet-400" />
-          <span>Instant Manual Clip — Paste Any YouTube URL</span>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-semibold">
+            <Scissors className="h-4 w-4 text-violet-400" />
+            <span>Instant Clip — Paste a YouTube URL or Upload a Video</span>
+          </div>
+          <label className={`btn-ghost text-xs py-1.5 cursor-pointer ${uploading ? "opacity-50 pointer-events-none" : ""}`}>
+            {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5 text-pink-400" />}
+            <span>{uploading ? "Uploading..." : "Upload Video File (MP4)"}</span>
+            <input
+              type="file"
+              accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.mkv,.webm"
+              className="hidden"
+              onChange={handleFileUpload}
+              disabled={uploading}
+            />
+          </label>
         </div>
         <form
           onSubmit={(e) => {

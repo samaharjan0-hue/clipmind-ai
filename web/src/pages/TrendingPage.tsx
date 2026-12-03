@@ -26,10 +26,18 @@ export default function TrendingPage() {
     queryFn: () => api("/api/settings"),
   });
 
+  const { data: scanStatus } = useQuery<{ running: boolean }>({
+    queryKey: ["discover-status"],
+    queryFn: () => api("/api/discover/status"),
+    refetchInterval: 3000,
+  });
+
+  const scanning = Boolean(scanStatus?.running);
+
   const { data: candidates = [], isLoading } = useQuery<Candidate[]>({
     queryKey: ["candidates", tab],
     queryFn: () => api(`/api/candidates?status=${tab}`),
-    refetchInterval: 10000,
+    refetchInterval: scanning ? 3000 : 10000,
   });
 
   const modeMut = useMutation({
@@ -95,11 +103,11 @@ export default function TrendingPage() {
         </div>
         <button
           onClick={() => discoverMut.mutate()}
-          disabled={discoverMut.isPending}
+          disabled={discoverMut.isPending || scanning}
           className="btn-primary shrink-0"
         >
-          <RefreshCw className={`h-4 w-4 ${discoverMut.isPending ? "animate-spin" : ""}`} />
-          <span>Scan Trending Now</span>
+          <RefreshCw className={`h-4 w-4 ${discoverMut.isPending || scanning ? "animate-spin" : ""}`} />
+          <span>{scanning ? "Scanning Trending..." : "Scan Trending Now"}</span>
         </button>
       </div>
 
@@ -193,12 +201,25 @@ export default function TrendingPage() {
         </div>
       ) : candidates.length === 0 ? (
         <div className="card text-center py-12 space-y-3">
-          <Flame className="h-8 w-8 text-ink-400 mx-auto" />
-          <div className="font-semibold">No videos in &ldquo;{tab}&rdquo;</div>
-          <p className="text-xs text-ink-400 max-w-md mx-auto">
-            Click &ldquo;Scan Trending Now&rdquo; to pull fresh high-velocity videos from YouTube and rank them
-            with Gemini AI.
-          </p>
+          {scanning ? (
+            <>
+              <Loader2 className="h-8 w-8 text-violet-400 mx-auto animate-spin" />
+              <div className="font-semibold">Gemini is scanning trending videos right now...</div>
+              <p className="text-xs text-ink-400 max-w-md mx-auto">
+                Fetching YouTube&apos;s trending chart and ranking the best viral moments. Videos will appear
+                automatically in a few seconds.
+              </p>
+            </>
+          ) : (
+            <>
+              <Flame className="h-8 w-8 text-ink-400 mx-auto" />
+              <div className="font-semibold">No videos in &ldquo;{tab}&rdquo;</div>
+              <p className="text-xs text-ink-400 max-w-md mx-auto">
+                Click &ldquo;Scan Trending Now&rdquo; to pull fresh high-velocity videos from YouTube and
+                rank them with Gemini AI.
+              </p>
+            </>
+          )}
         </div>
       ) : (
         <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-5">

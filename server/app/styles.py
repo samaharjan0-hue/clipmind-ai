@@ -146,12 +146,16 @@ def _pick_script_font(words: list[Word], chosen: str) -> tuple[str, bool]:
 def build_ass(words: list[Word], style: dict, hook: str, title: str, duration: float,
               width: int, height: int, path: Path) -> None:
     short = height > width
-    base = (88 if short else 70) * style.get("size_jitter", 1.0)
+    scale = (width / 1080.0) if short else (width / 1920.0)
+    base = (88 if short else 70) * scale * style.get("size_jitter", 1.0)
     font, allow_upper = _pick_script_font(words, style["font"])
     if font in ("Bebas Neue", "Anton"):
         base *= 1.12
     anim = style["animation"]
-    size = int(base * (1.35 if anim == "word" else 1.0))
+    size = max(24, int(base * (1.35 if anim == "word" else 1.0)))
+    outline_px = max(3, int((10 if anim == "block" else 7) * scale))
+    shadow_px = 0 if anim == "block" else max(2, int(4 * scale))
+    margin_x = max(36, int(70 * scale))
     align, margin_v = {
         "lower": (2, int(height * (0.27 if short else 0.1))),
         "middle": (5, 0),
@@ -172,9 +176,9 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Cap,{font},{size},{out if box else txt},{acc},{acc if box else out},{shadow},-1,0,0,0,100,100,1,0,{3 if box else 1},{10 if box else 7},{0 if box else 4},{align},70,70,{margin_v},1
-Style: Hook,{font},{int(base * 0.95)},{out},{txt},{acc},{acc},-1,0,0,0,100,100,1,0,3,14,0,8,60,60,{int(height * (0.1 if short else 0.06))},1
-Style: Title,{font},{int(base * 0.72)},{txt},{acc},{bg},{bg},-1,0,0,0,100,100,1,0,1,4,0,8,50,50,{int(height * 0.13)},1
+Style: Cap,{font},{size},{out if box else txt},{acc},{acc if box else out},{shadow},-1,0,0,0,100,100,1,0,{3 if box else 1},{outline_px},{shadow_px},{align},{margin_x},{margin_x},{margin_v},1
+Style: Hook,{font},{max(22, int(base * 0.95))},{out},{txt},{acc},{acc},-1,0,0,0,100,100,1,0,3,{max(6, int(14 * scale))},0,8,{margin_x},{margin_x},{int(height * (0.1 if short else 0.06))},1
+Style: Title,{font},{max(20, int(base * 0.72))},{txt},{acc},{bg},{bg},-1,0,0,0,100,100,1,0,1,{max(2, int(4 * scale))},0,8,{margin_x},{margin_x},{int(height * 0.13)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text

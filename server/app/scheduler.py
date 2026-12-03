@@ -141,8 +141,11 @@ def refresh_stats() -> None:
 
 def start() -> None:
     global _sched
-    db.execute("UPDATE jobs SET status='queued', message='Restarted - waiting in queue' "
-               "WHERE status NOT IN ('done','failed','queued')")
+    # Mark interrupted in-progress jobs as failed (prevents infinite OOM restart loops)
+    db.execute(
+        "UPDATE jobs SET status='failed', error='Interrupted by server restart — click Retry', "
+        "message='Interrupted' WHERE status NOT IN ('done','failed','queued')"
+    )
     threading.Thread(target=_worker, name="clip-worker", daemon=True).start()
     _sched = BackgroundScheduler(timezone="UTC")
     _sched.add_job(autopilot_tick, "interval", minutes=15, next_run_time=datetime.now(timezone.utc) + timedelta(seconds=40),

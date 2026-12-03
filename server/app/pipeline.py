@@ -2,6 +2,7 @@
 picking -> unique styled render -> Drive backup -> YouTube peak-time posting."""
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import shutil
@@ -108,6 +109,7 @@ def process_job(job_id: int) -> None:
             style, sig = choose_style(uid, c["mood"], fonts, s["format"])
             name = f"clip_{job_id}_{i}_{int(time.time())}"
             out = out_dir / f"{name}.mp4"
+            gc.collect()
             render_clip(source, c, words, style, s["format"], workdir, out, i)
             thumb = out_dir / f"{name}.jpg"
             try:

@@ -33,9 +33,14 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def run_ffmpeg(args: list[str], cwd: str | None = None) -> None:
+def run_ffmpeg(args: list[str], cwd: str | None = None, timeout: int = 300) -> None:
     cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", *args]
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        p = subprocess.run(
+            cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+        )
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"Video rendering timed out after {timeout}s") from e
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {p.stderr[-1500:]}")
 
@@ -150,14 +155,23 @@ def download(
     )
     info = None
     last_err: Exception | None = None
+    # On low-RAM cloud containers (Render 512MB), prefer lightweight 480p H.264 first
+    cloud = bool(os.getenv("RENDER") or os.getenv("FAST_RENDER", "").lower() in ("1", "true", "yes"))
+    fmt_selector = (
+        "bv*[height<=480][vcodec^=avc1]+ba[ext=m4a]/"
+        "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
+        "bv*[height<=720]+ba/b[height<=720]/b/best"
+        if cloud
+        else (
+            "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
+            "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
+            "bv*[height<=1080]+ba/bv*+ba/b[height<=1080]/b/best"
+        )
+    )
     for clients in client_attempts:
         opts = {
             **base,
-            "format": (
-                "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
-                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
-                "bv*[height<=1080]+ba/bv*+ba/b[height<=1080]/b/best"
-            ),
+            "format": fmt_selector,
             "outtmpl": str(workdir / "source.%(ext)s"),
             "merge_output_format": "mp4",
             "ffmpeg_location": ffmpeg_exe(),

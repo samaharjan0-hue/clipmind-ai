@@ -9,7 +9,7 @@ RUN npm run build
 # Stage 2: Python FastAPI + FFmpeg + Worldwide Unicode Fonts runtime
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ffmpeg fontconfig fonts-noto-core fonts-noto-cjk fonts-dejavu-core \
+      ffmpeg fontconfig fonts-dejavu-core \
     && fc-cache -f \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/server

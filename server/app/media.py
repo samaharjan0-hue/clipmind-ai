@@ -100,7 +100,8 @@ def _yt_base_opts(cookies_text: str | None, workdir: Path) -> dict:
         "quiet": True,
         "noprogress": True,
         "no_warnings": True,
-        "js_runtimes": {"node": {}, "deno": {}},
+        "js_runtimes": {"node": {"path": None}, "deno": {"path": None}},
+        "remote_components": ["ejs:github"],
     }
     raw_cookies = (cookies_text or "").strip()
     if not raw_cookies:
@@ -143,7 +144,7 @@ def download(
     base = _yt_base_opts(cookies_text, workdir)
     # Try resilient YouTube clients when running from cloud datacenter IPs
     client_attempts: list[list[str] | None] = (
-        [None, ["web"], ["mweb"]]
+        [None, ["web_safari"], ["tv_embedded"], ["mweb"], ["web"]]
         if base.get("cookiefile")
         else [["android_vr"], ["tv_embedded"], ["ios"], ["mweb"], ["web_creator"], None]
     )
@@ -152,7 +153,11 @@ def download(
     for clients in client_attempts:
         opts = {
             **base,
-            "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+            "format": (
+                "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
+                "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
+                "bv*[height<=1080]+ba/bv*+ba/b[height<=1080]/b/best"
+            ),
             "outtmpl": str(workdir / "source.%(ext)s"),
             "merge_output_format": "mp4",
             "ffmpeg_location": ffmpeg_exe(),

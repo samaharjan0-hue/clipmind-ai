@@ -12,6 +12,7 @@ import SchedulePage from "./pages/SchedulePage";
 import BrainPage from "./pages/BrainPage";
 import AssistantPage from "./pages/AssistantPage";
 import SettingsPage from "./pages/SettingsPage";
+import { PrivacyPage, TermsPage } from "./pages/LegalPage";
 
 export default function App() {
   const qc = useQueryClient();
@@ -85,6 +86,8 @@ export default function App() {
 
   return (
     <Routes>
+      <Route path="/privacy" element={<PrivacyPage />} />
+      <Route path="/terms" element={<TermsPage />} />
       <Route path="/login" element={authed ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route
         path="/"

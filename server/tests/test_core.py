@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import db, media, peak, render, styles
+from app import auth, db, media, peak, render, styles
 from app.main import app
 
 
@@ -131,6 +131,17 @@ class ClipMindCoreTests(unittest.TestCase):
         # 4) GLOBAL region peak timezone fallback
         tz = peak.audience_tz({"region": "GLOBAL", "timezone": "Asia/Tokyo"})
         self.assertEqual(str(tz), "Asia/Tokyo")
+
+        # 5) OAuth scopes must NEVER mix YouTube and Drive in the same auth request
+        login_url = auth.build_auth_url("st1", "https://clipmind.example.com/api/auth/callback")
+        self.assertIn("youtube.upload", login_url)
+        self.assertNotIn("drive.file", login_url)
+        self.assertNotIn("include_granted_scopes", login_url)
+
+        drive_url = auth.build_drive_auth_url("st2", "https://clipmind.example.com/api/auth/callback", "a@b.com")
+        self.assertIn("drive.file", drive_url)
+        self.assertNotIn("youtube.", drive_url)
+        self.assertNotIn("include_granted_scopes", drive_url)
 
 
 if __name__ == "__main__":

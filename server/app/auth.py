@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import httpx
 
 from . import db
-from .config import GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_SCOPES, PUBLIC_URL
+from .config import DRIVE_SCOPES, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_SCOPES, PUBLIC_URL
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -41,18 +41,73 @@ def redirect_uri_for(request=None) -> str:
     return f"{public_base(request)}/api/auth/callback"
 
 
-def build_auth_url(state: str, redirect_uri: str) -> str:
+def build_auth_url(
+    state: str,
+    redirect_uri: str,
+    *,
+    scopes: list[str] | None = None,
+    login_hint: str | None = None,
+) -> str:
     params = {
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": redirect_uri,
         "response_type": "code",
-        "scope": " ".join(GOOGLE_SCOPES),
+        "scope": " ".join(scopes or GOOGLE_SCOPES),
         "access_type": "offline",
         "prompt": "consent",
-        "include_granted_scopes": "true",
         "state": state,
     }
+    if login_hint:
+        params["login_hint"] = login_hint
     return f"{AUTH_URL}?{urlencode(params)}"
+
+
+def build_drive_auth_url(state: str, redirect_uri: str, email: str | None = None) -> str:
+    return build_auth_url(state, redirect_uri, scopes=DRIVE_SCOPES, login_hint=email)
+
+
+def save_drive_tokens(user_id: str, tokens: dict) -> None:
+    existing = db.one("SELECT drive_refresh_token FROM users WHERE id=?", (user_id,))
+    refresh = tokens.get("refresh_token") or (existing or {}).get("drive_refresh_token")
+    expiry = time.time() + int(tokens.get("expires_in", 3600))
+    db.update(
+        "users",
+        user_id,
+        drive_access_token=tokens["access_token"],
+        drive_refresh_token=refresh,
+        drive_token_expiry=expiry,
+    )
+    db.log_activity(user_id, "account", "Connected Gmail Google Drive storage for clip backups.")
+
+
+def get_drive_access_token(user_id: str) -> str:
+    user = db.one("SELECT * FROM users WHERE id=?", (user_id,))
+    if not user:
+        raise AuthError("Unknown user")
+    if user.get("drive_access_token") and (user.get("drive_token_expiry") or 0) > time.time() + 90:
+        return user["drive_access_token"]
+    if not user.get("drive_refresh_token"):
+        raise AuthError("Google Drive is not connected yet. Open Settings and click 'Connect Google Drive'.")
+    r = httpx.post(
+        TOKEN_URL,
+        data={
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "refresh_token": user["drive_refresh_token"],
+            "grant_type": "refresh_token",
+        },
+        timeout=30,
+    )
+    if r.status_code != 200:
+        raise AuthError(f"Could not refresh Google Drive token: {r.text}")
+    data = r.json()
+    db.update(
+        "users",
+        user_id,
+        drive_access_token=data["access_token"],
+        drive_token_expiry=time.time() + int(data.get("expires_in", 3600)),
+    )
+    return data["access_token"]
 
 
 def exchange_code(code: str, redirect_uri: str) -> dict:

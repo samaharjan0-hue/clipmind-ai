@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -210,6 +210,14 @@ export default function LoginPage() {
                 {savedMsg && <div className="text-center text-xs text-emerald-400">{savedMsg}</div>}
               </div>
             )}
+            <div className="mt-4 flex items-center justify-center gap-4 text-[11px] text-ink-400">
+              <Link to="/privacy" className="hover:text-slate-200 underline">
+                Privacy Policy
+              </Link>
+              <Link to="/terms" className="hover:text-slate-200 underline">
+                Terms of Service
+              </Link>
+            </div>
           </div>
         </div>
       </div>

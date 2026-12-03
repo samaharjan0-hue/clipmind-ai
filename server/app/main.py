@@ -113,17 +113,48 @@ def login(request: Request, app_login: int = 0):
     redir = auth.redirect_uri_for(request)
     request.session["oauth_state"] = state
     request.session["oauth_redirect_uri"] = redir
+    request.session["oauth_purpose"] = "login"
     request.session["app_login"] = bool(app_login)
     return RedirectResponse(auth.build_auth_url(state, redir))
 
 
+@app.get("/api/auth/connect-drive")
+def connect_drive(request: Request, uid: str = Depends(current_user)):
+    if not auth.is_configured():
+        raise HTTPException(500, "Google OAuth is not configured on the server.")
+    user = db.one("SELECT email FROM users WHERE id=?", (uid,))
+    state = secrets.token_urlsafe(24)
+    redir = auth.redirect_uri_for(request)
+    request.session["oauth_state"] = state
+    request.session["oauth_redirect_uri"] = redir
+    request.session["oauth_purpose"] = "drive"
+    return RedirectResponse(auth.build_drive_auth_url(state, redir, (user or {}).get("email")))
+
+
 @app.get("/api/auth/callback")
 def callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    purpose = request.session.pop("oauth_purpose", "login")
     if error:
+        if purpose == "drive":
+            return RedirectResponse(f"/settings?drive_error={error}")
         return RedirectResponse(f"/login?error={error}")
     if not state or state != request.session.pop("oauth_state", None):
-        return RedirectResponse("/login?error=invalid_state")
+        return RedirectResponse("/settings?drive_error=invalid_state" if purpose == "drive" else "/login?error=invalid_state")
     redir = request.session.pop("oauth_redirect_uri", None) or auth.redirect_uri_for(request)
+
+    if purpose == "drive":
+        uid = request.session.get("uid")
+        if not uid:
+            return RedirectResponse("/login?error=expired")
+        try:
+            tokens = auth.exchange_code(code, redir)
+            auth.save_drive_tokens(uid, tokens)
+            db.save_settings(uid, {"drive_backup": True})
+        except Exception as e:
+            log.error("drive connect failed: %s", e)
+            return RedirectResponse("/settings?drive_error=drive_failed")
+        return RedirectResponse("/settings?drive=connected")
+
     try:
         tokens = auth.exchange_code(code, redir)
         info = auth.fetch_userinfo(tokens["access_token"])
@@ -161,8 +192,13 @@ def logout(request: Request):
 
 @app.get("/api/me")
 def me(uid: str = Depends(current_user)):
-    u = db.one("SELECT id,email,name,picture,channel_id,channel_title,channel_thumb,scopes FROM users WHERE id=?", (uid,))
+    u = db.one(
+        "SELECT id,email,name,picture,channel_id,channel_title,channel_thumb,scopes,drive_refresh_token "
+        "FROM users WHERE id=?",
+        (uid,),
+    )
     u["can_upload"] = "youtube.upload" in (u.pop("scopes") or "")
+    u["drive_connected"] = bool(u.pop("drive_refresh_token", None))
     return u
 
 

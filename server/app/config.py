@@ -65,12 +65,17 @@ for _d in (DATA_DIR, WORK_DIR, CLIPS_DIR, FONTS_DIR):
 
 WEB_DIST = (SERVER_DIR.parent / "web" / "dist").resolve()
 
+# Google forbids requesting YouTube (Brand Account picker) and Drive scopes in
+# the same OAuth request, so they are authorized separately.
 GOOGLE_SCOPES = [
     "openid",
     "email",
     "profile",
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube.readonly",
+]
+
+DRIVE_SCOPES = [
     "https://www.googleapis.com/auth/drive.file",
 ]
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 
 from . import db
-from .auth import get_access_token
+from .auth import get_access_token, get_drive_access_token
 
 YT = "https://www.googleapis.com/youtube/v3"
 YT_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
@@ -22,6 +22,10 @@ class GoogleApiError(Exception):
 
 def _headers(user_id: str) -> dict:
     return {"Authorization": f"Bearer {get_access_token(user_id)}"}
+
+
+def _drive_headers(user_id: str) -> dict:
+    return {"Authorization": f"Bearer {get_drive_access_token(user_id)}"}
 
 
 def _check(r: httpx.Response) -> dict:
@@ -141,7 +145,7 @@ def _drive_folder(user_id: str) -> str:
         return user["drive_folder_id"]
     r = httpx.post(
         f"{DRIVE}/files",
-        headers=_headers(user_id),
+        headers=_drive_headers(user_id),
         json={"name": "ClipMind AI Clips", "mimeType": "application/vnd.google-apps.folder"},
         timeout=30,
     )
@@ -154,7 +158,7 @@ def drive_upload(user_id: str, file_path: str, name: str) -> str:
     """Back up a clip into the user's own Google Drive (uses their storage)."""
     folder = _drive_folder(user_id)
     size = Path(file_path).stat().st_size
-    h = _headers(user_id)
+    h = _drive_headers(user_id)
     init = httpx.post(
         DRIVE_UPLOAD,
         params={"uploadType": "resumable"},

@@ -91,6 +91,7 @@ export interface UserProfile {
   channel_title?: string | null;
   channel_thumb?: string | null;
   can_upload: boolean;
+  drive_connected?: boolean;
 }
 
 export interface Settings {

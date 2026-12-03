@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CheckCircle2,
@@ -6,6 +7,7 @@ import {
   Globe,
   HardDrive,
   KeyRound,
+  Link2,
   Loader2,
   RefreshCw,
   Save,
@@ -13,7 +15,7 @@ import {
   Smartphone,
   Tv,
 } from "lucide-react";
-import { api, Settings, UserProfile, WorldMeta } from "../api";
+import { api, apiUrl, Settings, UserProfile, WorldMeta } from "../api";
 import { usePwaInstall } from "../pwa";
 
 const FALLBACK_REGIONS = [
@@ -34,11 +36,18 @@ const FALLBACK_LANGUAGES = [
 
 export default function SettingsPage({ user }: { user: UserProfile }) {
   const qc = useQueryClient();
+  const [params] = useSearchParams();
   const { canInstall, installed, install } = usePwaInstall();
   const [form, setForm] = useState<Settings | null>(null);
   const [keywordsText, setKeywordsText] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [savedMsg, setSavedMsg] = useState("");
+  const [savedMsg, setSavedMsg] = useState(() =>
+    params.get("drive") === "connected"
+      ? "Gmail Google Drive connected! Clips can now back up to your Drive storage."
+      : params.get("drive_error")
+      ? `Google Drive connection failed (${params.get("drive_error")}). Please try again.`
+      : ""
+  );
 
   const { data, isLoading } = useQuery<Settings>({
     queryKey: ["settings"],
@@ -192,23 +201,40 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
           </p>
         </div>
 
-        <label className="flex items-start gap-3 p-3.5 rounded-xl bg-white/[0.03] border border-white/5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={form.drive_backup}
-            onChange={(e) => set("drive_backup", e.target.checked)}
-            className="mt-1 accent-violet-500 h-4 w-4"
-          />
-          <div className="text-xs space-y-0.5">
-            <div className="font-semibold text-white flex items-center gap-1.5">
-              <HardDrive className="h-3.5 w-3.5 text-sky-400" />
-              <span>Automatically save every clip to my Gmail Google Drive storage</span>
+        <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3.5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="text-xs space-y-0.5">
+              <div className="font-semibold text-white flex items-center gap-1.5">
+                <HardDrive className="h-3.5 w-3.5 text-sky-400" />
+                <span>Gmail Google Drive Storage</span>
+                {user.drive_connected && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px]">
+                    Connected
+                  </span>
+                )}
+              </div>
+              <div className="text-ink-400">
+                Stores rendered MP4s in a dedicated &ldquo;ClipMind AI Clips&rdquo; folder inside your Google Drive.
+              </div>
             </div>
-            <div className="text-ink-400">
-              Stores rendered MP4s in a dedicated &ldquo;ClipMind AI Clips&rdquo; folder inside your Google Drive.
-            </div>
+            <a href={apiUrl("/api/auth/connect-drive")} className="btn-ghost text-xs py-1.5 shrink-0">
+              <Link2 className="h-3.5 w-3.5 text-sky-400" />
+              <span>{user.drive_connected ? "Reconnect Drive" : "Connect Google Drive"}</span>
+            </a>
           </div>
-        </label>
+
+          <label className="flex items-start gap-3 pt-2 border-t border-white/5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.drive_backup}
+              onChange={(e) => set("drive_backup", e.target.checked)}
+              className="mt-0.5 accent-violet-500 h-4 w-4"
+            />
+            <span className="text-xs text-slate-200">
+              Automatically back up every new clip to my Gmail Google Drive storage
+            </span>
+          </label>
+        </div>
       </div>
 
       {/* Automation & Video Selection */}

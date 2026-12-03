@@ -1,4 +1,4 @@
-# ClipMind AI — Autonomous Gemini Clipping Studio
+![alt text](image.png)# ClipMind AI — Autonomous Gemini Clipping Studio
 
 **ClipMind AI** is a dedicated AI-powered YouTube clipping website (with **1-click app creation** for desktop & Android) where Gemini AI handles the entire workflow:
 

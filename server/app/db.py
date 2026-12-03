@@ -25,6 +25,9 @@ CREATE TABLE IF NOT EXISTS users (
     channel_title TEXT,
     channel_thumb TEXT,
     drive_folder_id TEXT,
+    drive_access_token TEXT,
+    drive_refresh_token TEXT,
+    drive_token_expiry REAL DEFAULT 0,
     created_at REAL
 );
 CREATE TABLE IF NOT EXISTS settings (
@@ -143,8 +146,18 @@ def conn() -> sqlite3.Connection:
 
 
 def init_db() -> None:
-    conn().executescript(SCHEMA)
-    conn().commit()
+    c = conn()
+    c.executescript(SCHEMA)
+    # Safe migrations for existing databases
+    cols = {r["name"] for r in c.execute("PRAGMA table_info(users)").fetchall()}
+    for col, spec in (
+        ("drive_access_token", "TEXT"),
+        ("drive_refresh_token", "TEXT"),
+        ("drive_token_expiry", "REAL DEFAULT 0"),
+    ):
+        if col not in cols:
+            c.execute(f"ALTER TABLE users ADD COLUMN {col} {spec}")
+    c.commit()
 
 
 def query(sql: str, params: tuple | list = ()) -> list[dict]:

@@ -1,6 +1,7 @@
 """Downloading, captions/transcripts, ffmpeg helpers and caption fonts."""
 from __future__ import annotations
 
+import base64
 import glob
 import json
 import logging
@@ -101,11 +102,27 @@ def _yt_base_opts(cookies_text: str | None, workdir: Path) -> dict:
         "no_warnings": True,
         "js_runtimes": {"node": {}, "deno": {}},
     }
-    raw_cookies = (cookies_text or os.getenv("YOUTUBE_COOKIES", "")).strip()
+    raw_cookies = (cookies_text or "").strip()
+    if not raw_cookies:
+        b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
+        if b64:
+            try:
+                raw_cookies = base64.b64decode(b64).decode("utf-8", errors="ignore").strip()
+            except Exception:
+                raw_cookies = ""
+    if not raw_cookies:
+        raw_cookies = os.getenv("YOUTUBE_COOKIES", "").strip()
     if raw_cookies:
         cf = workdir / "cookies.txt"
         cf.write_text(raw_cookies + "\n", encoding="utf-8")
         opts["cookiefile"] = str(cf)
+    else:
+        for secret_path in (Path("/etc/secrets/youtube_cookies.txt"), Path("/etc/secrets/cookies.txt")):
+            if secret_path.exists():
+                cf = workdir / "cookies.txt"
+                cf.write_bytes(secret_path.read_bytes())
+                opts["cookiefile"] = str(cf)
+                break
     return opts
 
 
@@ -126,7 +143,7 @@ def download(
     base = _yt_base_opts(cookies_text, workdir)
     # Try resilient YouTube clients when running from cloud datacenter IPs
     client_attempts: list[list[str] | None] = (
-        [None]
+        [None, ["web"], ["mweb"]]
         if base.get("cookiefile")
         else [["android_vr"], ["tv_embedded"], ["ios"], ["mweb"], ["web_creator"], None]
     )

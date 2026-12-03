@@ -82,6 +82,7 @@ def render_clip(source: Path, clip: dict, words: list[Word], style: dict, fmt: s
             "-map", "[v]", "-map", "0:a?",
             "-af", AUDIO_CHAIN,
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
+            "-threads", "2", "-max_muxing_queue_size", "1024",
             "-c:a", "aac", "-b:a", "160k", "-ar", "48000",
             "-movflags", "+faststart", "-shortest",
             str(out_path),

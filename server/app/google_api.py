@@ -156,30 +156,33 @@ def _drive_folder(user_id: str) -> str:
 
 def drive_upload(user_id: str, file_path: str, name: str) -> str:
     """Back up a clip into the user's own Google Drive (uses their storage)."""
-    folder = _drive_folder(user_id)
     size = Path(file_path).stat().st_size
     h = _drive_headers(user_id)
-    init = httpx.post(
-        DRIVE_UPLOAD,
-        params={"uploadType": "resumable"},
-        headers={
-            **h,
-            "Content-Type": "application/json; charset=UTF-8",
-            "X-Upload-Content-Type": "video/mp4",
-            "X-Upload-Content-Length": str(size),
-        },
-        json={"name": name, "parents": [folder]},
-        timeout=60,
-    )
-    if init.status_code >= 400:
-        # folder might have been deleted by the user -> recreate once
-        db.update("users", user_id, drive_folder_id=None)
-        _check(init)
-    with open(file_path, "rb") as f:
-        r = httpx.put(
-            init.headers["Location"],
-            headers={**h, "Content-Type": "video/mp4"},
-            content=f.read(),
-            timeout=900,
+    for attempt in range(2):
+        folder = _drive_folder(user_id)
+        init = httpx.post(
+            DRIVE_UPLOAD,
+            params={"uploadType": "resumable"},
+            headers={
+                **h,
+                "Content-Type": "application/json; charset=UTF-8",
+                "X-Upload-Content-Type": "video/mp4",
+                "X-Upload-Content-Length": str(size),
+            },
+            json={"name": name, "parents": [folder]},
+            timeout=60,
         )
-    return _check(r)["id"]
+        if init.status_code >= 400:
+            if attempt == 0 and init.status_code == 404:
+                db.update("users", user_id, drive_folder_id=None)
+                continue
+            _check(init)
+        with open(file_path, "rb") as f:
+            r = httpx.put(
+                init.headers["Location"],
+                headers={**h, "Content-Type": "video/mp4"},
+                content=f.read(),
+                timeout=900,
+            )
+        return _check(r)["id"]
+    raise GoogleApiError("Google Drive upload failed")

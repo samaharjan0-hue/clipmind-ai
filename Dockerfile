@@ -16,6 +16,7 @@ WORKDIR /app/server
 COPY server/requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 COPY server/ ./
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /web/dist /app/web/dist
 
 ENV DATA_DIR=/app/server/data

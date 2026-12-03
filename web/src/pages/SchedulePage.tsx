@@ -31,8 +31,15 @@ export default function SchedulePage() {
             <span>Peak-Time Auto Scheduler</span>
           </h1>
           <p className="text-sm text-ink-400 mt-1">
-            Audience timezone: <span className="text-white font-semibold">{data.audience_timezone}</span> ·
-            Continuously self-tunes from your real YouTube view performance.
+            Audience timezone ({data.region || "US"}):{" "}
+            <span className="text-white font-semibold">{data.audience_timezone}</span>
+            {data.user_timezone && data.user_timezone !== data.audience_timezone && (
+              <>
+                {" "}
+                · Your local timezone: <span className="text-slate-200">{data.user_timezone}</span>
+              </>
+            )}{" "}
+            · Continuously self-tunes from your real YouTube view performance.
           </p>
         </div>
         {data.next_peak && (

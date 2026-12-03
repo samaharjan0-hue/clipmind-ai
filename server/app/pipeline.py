@@ -56,11 +56,12 @@ def process_job(job_id: int) -> None:
                 last[0] = f
                 _set(job_id, "downloading", 3 + int(f * 27), f"Downloading source video {int(f * 100)}%")
 
-        source, info = download(url, workdir, prog)
+        cookies = (s.get("youtube_cookies") or "").strip() or None
+        source, info = download(url, workdir, prog, cookies_text=cookies)
         db.update("jobs", job_id, title=info.get("title"), video_id=info.get("id"))
 
         _set(job_id, "transcribing", 32, "Reading captions")
-        words = youtube_captions(url, workdir, info.get("language") or s["language"])
+        words = youtube_captions(url, workdir, info.get("language") or s["language"], cookies_text=cookies)
         if not words:
             _set(job_id, "transcribing", 36, "No captions found - transcribing with Gemini")
             words = gemini_transcript(uid, source, workdir)

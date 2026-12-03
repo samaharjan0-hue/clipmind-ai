@@ -6,6 +6,7 @@ server/**/__pycache__/
 web/node_modules/
 web/dist/
 web/android/
+*.tsbuildinfo
 dist/
 tools/
 .DS_Store

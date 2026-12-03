@@ -93,7 +93,28 @@ def extract_video_id(url: str) -> str | None:
     return url if re.fullmatch(r"[\w-]{11}", url) else None
 
 
-def download(url: str, workdir: Path, on_progress: Callable[[float], None] | None = None) -> tuple[Path, dict]:
+def _yt_base_opts(cookies_text: str | None, workdir: Path) -> dict:
+    opts: dict = {
+        "noplaylist": True,
+        "quiet": True,
+        "noprogress": True,
+        "no_warnings": True,
+        "js_runtimes": {"node": {}, "deno": {}},
+    }
+    raw_cookies = (cookies_text or os.getenv("YOUTUBE_COOKIES", "")).strip()
+    if raw_cookies:
+        cf = workdir / "cookies.txt"
+        cf.write_text(raw_cookies + "\n", encoding="utf-8")
+        opts["cookiefile"] = str(cf)
+    return opts
+
+
+def download(
+    url: str,
+    workdir: Path,
+    on_progress: Callable[[float], None] | None = None,
+    cookies_text: str | None = None,
+) -> tuple[Path, dict]:
     from yt_dlp import YoutubeDL
 
     def hook(d: dict) -> None:
@@ -102,18 +123,42 @@ def download(url: str, workdir: Path, on_progress: Callable[[float], None] | Non
             if total:
                 on_progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
 
-    opts = {
-        "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
-        "outtmpl": str(workdir / "source.%(ext)s"),
-        "merge_output_format": "mp4",
-        "ffmpeg_location": ffmpeg_exe(),
-        "noplaylist": True,
-        "quiet": True,
-        "noprogress": True,
-        "progress_hooks": [hook],
-    }
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
+    base = _yt_base_opts(cookies_text, workdir)
+    # Try resilient YouTube clients when running from cloud datacenter IPs
+    client_attempts: list[list[str] | None] = (
+        [None] if base.get("cookiefile") else [["android_vr"], ["tv_embedded"], ["ios"], None]
+    )
+    info = None
+    last_err: Exception | None = None
+    for clients in client_attempts:
+        opts = {
+            **base,
+            "format": "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b",
+            "outtmpl": str(workdir / "source.%(ext)s"),
+            "merge_output_format": "mp4",
+            "ffmpeg_location": ffmpeg_exe(),
+            "progress_hooks": [hook],
+        }
+        if clients:
+            opts["extractor_args"] = {"youtube": {"player_client": clients}}
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=True)
+            break
+        except Exception as e:
+            last_err = e
+            log.warning("yt-dlp client %s failed: %s", clients or "default", str(e)[:180])
+            continue
+
+    if info is None:
+        msg = str(last_err or "Download failed")
+        if "Sign in to confirm" in msg or "429" in msg:
+            raise RuntimeError(
+                "YouTube blocked this cloud server IP (bot check). Add YouTube cookies in Settings "
+                "or run ClipMind locally with start-local.bat."
+            )
+        raise RuntimeError(msg)
+
     files = sorted(glob.glob(str(workdir / "source.*")), key=os.path.getsize, reverse=True)
     files = [f for f in files if not f.endswith((".part", ".json3", ".vtt"))]
     if not files:
@@ -127,21 +172,20 @@ def download(url: str, workdir: Path, on_progress: Callable[[float], None] | Non
 Word = dict  # {"w": str, "s": float, "e": float}
 
 
-def youtube_captions(url: str, workdir: Path, lang: str) -> list[Word] | None:
+def youtube_captions(url: str, workdir: Path, lang: str, cookies_text: str | None = None) -> list[Word] | None:
     """Word-level timings from YouTube captions (fast, free)."""
     from yt_dlp import YoutubeDL
 
     base = (lang or "en").split("-")[0].lower()
     langs = ["orig", "en", ".*"] if base == "auto" else [f"{base}-orig", base, f"{base}.*"]
     opts = {
+        **_yt_base_opts(cookies_text, workdir),
         "skip_download": True,
         "writesubtitles": True,
         "writeautomaticsub": True,
         "subtitleslangs": langs,
         "subtitlesformat": "json3",
         "outtmpl": str(workdir / "subs.%(ext)s"),
-        "quiet": True,
-        "noprogress": True,
     }
     try:
         with YoutubeDL(opts) as ydl:

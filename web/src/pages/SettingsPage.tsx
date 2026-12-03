@@ -41,6 +41,7 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
   const [form, setForm] = useState<Settings | null>(null);
   const [keywordsText, setKeywordsText] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
+  const [cookiesInput, setCookiesInput] = useState("");
   const [savedMsg, setSavedMsg] = useState(() =>
     params.get("drive") === "connected"
       ? "Gmail Google Drive connected! Clips can now back up to your Drive storage."
@@ -76,6 +77,7 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
     onSuccess: (updated) => {
       setForm(updated);
       setApiKeyInput("");
+      setCookiesInput("");
       qc.setQueryData(["settings"], updated);
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       setSavedMsg("Settings saved successfully!");
@@ -117,6 +119,8 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
     };
     if (apiKeyInput.trim()) payload.gemini_api_key = apiKeyInput.trim();
     else delete payload.gemini_api_key;
+    if (cookiesInput.trim()) payload.youtube_cookies = cookiesInput.trim();
+    else delete payload.youtube_cookies;
     saveMut.mutate(payload);
   }
 
@@ -186,19 +190,43 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
         </div>
 
         <div>
-          <label className="label">
+          <label htmlFor="gemini_api_key" className="label">
             Personal Gemini API Key {form.gemini_api_key_set ? "(Saved — paste new key to replace)" : "(Optional if set on server)"}
           </label>
           <input
+            id="gemini_api_key"
+            name="gemini_api_key"
             type="password"
             className="input"
-            placeholder={form.gemini_api_key_set ? "••••••••••••••••••••" : "AIza..."}
+            placeholder={
+              form.gemini_api_key_set
+                ? "••••••••••••••••••••"
+                : "Paste your Gemini API key (from aistudio.google.com/apikey)"
+            }
             value={apiKeyInput}
             onChange={(e) => setApiKeyInput(e.target.value)}
           />
           <p className="text-[11px] text-ink-400 mt-1">
-            Get a key from Google AI Studio (aistudio.google.com/apikey).
+            Get a free key from Google AI Studio (aistudio.google.com/apikey).
           </p>
+        </div>
+
+        <div>
+          <label htmlFor="youtube_cookies" className="label">
+            YouTube Cookies — Netscape format {form.youtube_cookies_set ? "(Saved — paste new to replace)" : "(Optional, helps cloud servers avoid YouTube bot checks)"}
+          </label>
+          <textarea
+            id="youtube_cookies"
+            name="youtube_cookies"
+            className="input min-h-16 font-mono text-xs"
+            placeholder={
+              form.youtube_cookies_set
+                ? "Cookies saved on server (paste new cookies.txt contents to replace)"
+                : "# Netscape HTTP Cookie File (optional — only needed if YouTube blocks cloud downloads)"
+            }
+            value={cookiesInput}
+            onChange={(e) => setCookiesInput(e.target.value)}
+          />
         </div>
 
         <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3.5 space-y-3">
@@ -344,7 +372,10 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
               <span>Your Timezone (IANA)</span>
               <button
                 type="button"
-                onClick={() => set("timezone", Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")}
+                onClick={() => {
+                  const raw = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+                  set("timezone", raw === "Asia/Katmandu" ? "Asia/Kathmandu" : raw);
+                }}
                 className="text-[10px] text-violet-300 hover:underline normal-case"
               >
                 Auto-detect

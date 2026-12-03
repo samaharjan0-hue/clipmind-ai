@@ -1,4 +1,4 @@
-"""Gemini wrapper: model auto-selection, JSON output, Google Search grounding."""
+"""Gemini wrapper: resilient multi-model fallback, JSON output, Google Search grounding."""
 from __future__ import annotations
 
 import json
@@ -16,8 +16,19 @@ from .config import GEMINI_API_KEY, GEMINI_MODEL
 
 log = logging.getLogger("clipmind.gemini")
 _clients: dict[str, genai.Client] = {}
-_models: dict[str, str] = {}
+_model_lists: dict[str, list[str]] = {}
+_preferred: dict[str, str] = {}
 _lock = threading.Lock()
+
+# Proven fast models ordered by reliability/availability (latest stable first)
+FALLBACK_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+]
 
 
 class GeminiError(Exception):
@@ -44,31 +55,52 @@ def client_for(user_id: str | None) -> genai.Client:
         return _clients[key]
 
 
-def model_for(user_id: str | None) -> str:
+def models_for(user_id: str | None) -> list[str]:
+    """Return an ordered list of candidate Gemini Flash models to try.
+    If one model returns 503 (high demand) or 429 (quota), callers automatically
+    fall back to the next healthy model instead of hanging for minutes."""
     if GEMINI_MODEL:
-        return GEMINI_MODEL
+        return [GEMINI_MODEL, *[m for m in FALLBACK_MODELS if m != GEMINI_MODEL]]
     key = api_key_for(user_id)
-    if key in _models:
-        return _models[key]
-    best, best_rank = "gemini-2.5-flash", (-1.0, 0)
+    with _lock:
+        cached = _model_lists.get(key)
+        pref = _preferred.get(key)
+    if cached:
+        return ([pref] + [m for m in cached if m != pref]) if pref and pref in cached else list(cached)
+
+    discovered: list[tuple[tuple[int, float, int], str]] = []
     try:
         for m in client_for(user_id).models.list():
             name = (m.name or "").replace("models/", "")
             actions = getattr(m, "supported_actions", None) or []
             if actions and "generateContent" not in actions:
                 continue
-            mt = re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-flash(-preview)?(-[\w-]+)?", name)
-            if not mt or any(x in name for x in ("lite", "image", "tts", "live", "audio", "thinking", "exp")):
+            mt = re.fullmatch(r"gemini-(\d+(?:\.\d+)?)-flash(-lite)?(-preview)?(-[\w-]+)?", name)
+            if not mt or any(x in name for x in ("image", "tts", "live", "audio", "thinking", "exp")):
                 continue
-            stable = 0 if (mt.group(2) or mt.group(3)) else 1
-            rank = (float(mt.group(1)), stable)
-            if rank > best_rank:
-                best, best_rank = name, rank
-    except Exception as e:  # network or permission problem -> keep default
+            ver = float(mt.group(1))
+            is_lite = 1 if mt.group(2) else 0
+            is_preview = 1 if (mt.group(3) or mt.group(4)) else 0
+            # Prefer stable non-preview models first (e.g. 2.5-flash), then newer/lite variants
+            # Put 2.5-flash at the very top when available because frontier previews often spike 503.
+            tier = 2 if (is_preview == 0 and is_lite == 0 and ver <= 3.0) else (1 if is_preview == 0 else 0)
+            discovered.append(((tier, ver, -is_lite), name))
+    except Exception as e:
         log.warning("Could not list Gemini models: %s", e)
-    _models[key] = best
-    log.info("Using Gemini model %s", best)
-    return best
+
+    ordered = [name for _, name in sorted(discovered, key=lambda x: x[0], reverse=True)]
+    for fb in FALLBACK_MODELS:
+        if fb not in ordered:
+            ordered.append(fb)
+    ordered = ordered[:6]
+    with _lock:
+        _model_lists[key] = ordered
+    log.info("Gemini model fallback order: %s", ordered)
+    return ordered
+
+
+def model_for(user_id: str | None) -> str:
+    return models_for(user_id)[0]
 
 
 def extract_json(text: str) -> Any:
@@ -88,21 +120,36 @@ def extract_json(text: str) -> Any:
     return json.loads(t[s : e + 1])
 
 
+def _is_retryable(msg: str) -> bool:
+    return any(
+        code in msg
+        for code in ("429", "500", "503", "404", "UNAVAILABLE", "RESOURCE_EXHAUSTED", "NOT_FOUND", "OVERLOADED")
+    )
+
+
 def _call(user_id: str | None, contents: Any, config: types.GenerateContentConfig):
     c = client_for(user_id)
-    model = model_for(user_id)
+    key = api_key_for(user_id)
+    candidates = models_for(user_id)
     last: Exception | None = None
-    for attempt in range(4):
-        try:
-            return c.models.generate_content(model=model, contents=contents, config=config)
-        except Exception as e:  # retry on rate-limit / overload
-            last = e
-            msg = str(e)
-            if any(code in msg for code in ("429", "500", "503", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
-                time.sleep(4 * (attempt + 1) ** 2)
-                continue
-            raise GeminiError(msg) from e
-    raise GeminiError(f"Gemini is busy, try again later ({last})")
+
+    for round_idx in range(2):
+        for model in candidates:
+            try:
+                resp = c.models.generate_content(model=model, contents=contents, config=config)
+                with _lock:
+                    _preferred[key] = model
+                return resp
+            except Exception as e:
+                last = e
+                msg = str(e)
+                if _is_retryable(msg):
+                    log.warning("Model %s unavailable (%s) - trying next fallback model", model, msg[:120])
+                    continue
+                raise GeminiError(msg) from e
+        if round_idx == 0:
+            time.sleep(2.5)
+    raise GeminiError(f"All Gemini models are busy or quota-limited right now ({str(last)[:200]})")
 
 
 def _sources(resp) -> list[dict]:

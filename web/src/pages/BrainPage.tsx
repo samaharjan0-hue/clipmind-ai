@@ -65,6 +65,13 @@ export default function BrainPage() {
         </button>
       </div>
 
+      {data.last_error && !data.running && (
+        <div className="rounded-xl bg-amber-500/15 border border-amber-400/25 px-4 py-3 text-xs text-amber-200 flex items-start gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+          <span>{data.last_error}</span>
+        </div>
+      )}
+
       {data.history.length === 0 ? (
         <div className="card text-center py-14 space-y-3">
           <Brain className="h-10 w-10 text-pink-400 mx-auto" />

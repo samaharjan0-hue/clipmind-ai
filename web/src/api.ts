@@ -122,6 +122,8 @@ export interface Settings {
   credit_original: boolean;
   gemini_api_key: string;
   gemini_api_key_set?: boolean;
+  youtube_cookies?: string;
+  youtube_cookies_set?: boolean;
 }
 
 export interface Candidate {
@@ -233,6 +235,8 @@ export interface DashboardData {
 }
 
 export interface ScheduleData {
+  region?: string;
+  user_timezone?: string;
   audience_timezone: string;
   next_peak?: string | null;
   heatmap: number[][];
@@ -264,6 +268,7 @@ export interface BrainEntry {
 export interface LearningData {
   history: BrainEntry[];
   running: boolean;
+  last_error?: string | null;
 }
 
 export interface ChatMessage {

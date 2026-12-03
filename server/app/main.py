@@ -75,8 +75,16 @@ def current_user(request: Request) -> str:
     return uid
 
 
-def _bg(fn, *args) -> None:
-    threading.Thread(target=fn, args=args, daemon=True).start()
+def _bg(fn, *args, user_id: str | None = None, err_kind: str = "error") -> None:
+    def _run():
+        try:
+            fn(*args)
+        except Exception as e:
+            log.error("Background task %s failed: %s", getattr(fn, "__name__", fn), e)
+            if user_id:
+                db.log_activity(user_id, err_kind, f"{getattr(fn, '__name__', 'Task')} failed: {str(e)[:260]}")
+
+    threading.Thread(target=_run, daemon=True).start()
 
 
 # ====================================================================== auth
@@ -211,23 +219,35 @@ def channel_refresh(uid: str = Depends(current_user)):
     return {"channel": ch}
 
 
+TZ_ALIASES = {
+    "Asia/Katmandu": "Asia/Kathmandu",
+    "Asia/Calcutta": "Asia/Kolkata",
+    "Asia/Saigon": "Asia/Ho_Chi_Minh",
+}
+
+
 # ================================================================== settings
 @app.get("/api/settings")
 def get_settings(uid: str = Depends(current_user)):
     s = db.get_settings(uid)
     s["gemini_api_key_set"] = bool(s.get("gemini_api_key"))
     s["gemini_api_key"] = ""
+    s["youtube_cookies_set"] = bool(s.get("youtube_cookies"))
+    s["youtube_cookies"] = ""
     return s
 
 
 @app.put("/api/settings")
 def put_settings(body: dict, uid: str = Depends(current_user)):
     data = {k: v for k, v in body.items() if k in DEFAULT_SETTINGS}
-    key = data.pop("gemini_api_key", "")
-    if key == "__clear__":
-        data["gemini_api_key"] = ""
-    elif key:
-        data["gemini_api_key"] = key.strip()
+    for secret_key in ("gemini_api_key", "youtube_cookies"):
+        val = data.pop(secret_key, "")
+        if val == "__clear__":
+            data[secret_key] = ""
+        elif val:
+            data[secret_key] = str(val).strip()
+    if "timezone" in data and data["timezone"] in TZ_ALIASES:
+        data["timezone"] = TZ_ALIASES[data["timezone"]]
     for k in ("daily_videos", "clips_per_video", "daily_upload_limit", "clip_min_seconds", "clip_max_seconds",
               "min_views", "min_source_minutes", "max_source_minutes", "learning_hour"):
         if k in data:
@@ -261,7 +281,7 @@ def dashboard(uid: str = Depends(current_user)):
         "activity": db.query("SELECT * FROM activity WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,)),
         "brain": {"summary": mem.get("summary"), "day": mem.get("day", 0), "learned_at": mem.get("learned_at"),
                   "trending_topics": (mem.get("trending_topics") or [])[:8]},
-        "settings": {k: v for k, v in db.get_settings(uid).items() if k != "gemini_api_key"},
+        "settings": {k: v for k, v in db.get_settings(uid).items() if k not in ("gemini_api_key", "youtube_cookies")},
     }
 
 
@@ -273,7 +293,7 @@ def activity(uid: str = Depends(current_user)):
 # ================================================================= discovery
 @app.post("/api/discover")
 def discover(uid: str = Depends(current_user)):
-    _bg(scheduler.run_discovery, uid)
+    _bg(scheduler.run_discovery, uid, user_id=uid, err_kind="error")
     return {"started": True}
 
 
@@ -430,6 +450,8 @@ def schedule(uid: str = Depends(current_user)):
     except Exception:
         nxt = None
     return {
+        "region": s.get("region") or "US",
+        "user_timezone": s.get("timezone") or "UTC",
         "audience_timezone": str(peak.audience_tz(s)),
         "next_peak": nxt,
         "heatmap": peak.heatmap(uid),
@@ -448,12 +470,18 @@ def learning(uid: str = Depends(current_user)):
     for r in rows:
         out.append({"id": r["id"], "created_at": r["created_at"], "data": db.loads(r["data"], {}),
                     "sources": db.loads(r["sources"], [])})
-    return {"history": out, "running": f"learn:{uid}" in scheduler._busy}
+    last_err = db.one(
+        "SELECT message, created_at FROM activity WHERE user_id=? AND kind='learning_failed' ORDER BY id DESC LIMIT 1",
+        (uid,),
+    )
+    latest_ok = out[0]["created_at"] if out else 0
+    err_msg = last_err["message"] if (last_err and last_err["created_at"] > latest_ok) else None
+    return {"history": out, "running": f"learn:{uid}" in scheduler._busy, "last_error": err_msg}
 
 
 @app.post("/api/learning/run")
 def learning_run(uid: str = Depends(current_user)):
-    _bg(scheduler.run_learning, uid)
+    _bg(scheduler.run_learning, uid, user_id=uid, err_kind="learning_failed")
     return {"started": True}
 
 

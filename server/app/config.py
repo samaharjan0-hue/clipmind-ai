@@ -107,4 +107,5 @@ DEFAULT_SETTINGS: dict = {
     "made_for_kids": False,
     "credit_original": True,
     "gemini_api_key": "",
+    "youtube_cookies": "",
 }

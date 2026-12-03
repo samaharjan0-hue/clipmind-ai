@@ -420,9 +420,11 @@ def clips(status: str = "", uid: str = Depends(current_user)):
 @app.get("/api/clips/{cid}/video")
 def clip_video(cid: int, uid: str = Depends(current_user)):
     c = _own_clip(cid, uid)
-    if not c["file_path"] or not Path(c["file_path"]).exists():
+    try:
+        p = pipeline.ensure_local_clip(c)
+    except Exception:
         raise HTTPException(404, "Video file missing")
-    return FileResponse(c["file_path"], media_type="video/mp4")
+    return FileResponse(str(p), media_type="video/mp4")
 
 
 @app.get("/api/clips/{cid}/thumb")

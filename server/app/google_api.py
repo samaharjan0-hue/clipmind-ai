@@ -186,3 +186,21 @@ def drive_upload(user_id: str, file_path: str, name: str) -> str:
             )
         return _check(r)["id"]
     raise GoogleApiError("Google Drive upload failed")
+
+
+def drive_download(user_id: str, file_id: str, dest: Path) -> Path:
+    """Restore a clip from the user's Google Drive when local ephemeral disk is cleared."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with httpx.stream(
+        "GET",
+        f"{DRIVE}/files/{file_id}",
+        params={"alt": "media"},
+        headers=_drive_headers(user_id),
+        timeout=300,
+    ) as r:
+        if r.status_code >= 400:
+            raise GoogleApiError(f"Google Drive download failed ({r.status_code})")
+        with dest.open("wb") as f:
+            for chunk in r.iter_bytes(1024 * 256):
+                f.write(chunk)
+    return dest

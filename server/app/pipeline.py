@@ -164,6 +164,19 @@ def build_description(clip: dict, settings: dict) -> str:
     return "\n".join(parts).strip()
 
 
+def ensure_local_clip(clip: dict) -> Path:
+    """Return local MP4 path, restoring from user's Google Drive if needed."""
+    p = Path(clip["file_path"]) if clip.get("file_path") else None
+    if p and p.exists():
+        return p
+    if clip.get("drive_file_id"):
+        target = p or (CLIPS_DIR / clip["user_id"] / f"clip_{clip['id']}.mp4")
+        google_api.drive_download(clip["user_id"], clip["drive_file_id"], target)
+        db.update("clips", clip["id"], file_path=str(target))
+        return target
+    raise FileNotFoundError("Clip video file is no longer on local disk and not backed up to Drive.")
+
+
 def publish_clip(clip_id: int, when: str = "peak") -> dict:
     """when = 'peak' (AI picks peak time), 'now', or an ISO datetime."""
     clip = db.one("SELECT * FROM clips WHERE id=?", (clip_id,))
@@ -173,6 +186,7 @@ def publish_clip(clip_id: int, when: str = "peak") -> dict:
         raise ValueError("Clip already uploaded")
     uid = clip["user_id"]
     s = db.get_settings(uid)
+    local_mp4 = ensure_local_clip(clip)
     publish_at: str | None
     if when == "now":
         publish_at = None
@@ -185,7 +199,7 @@ def publish_clip(clip_id: int, when: str = "peak") -> dict:
         publish_at = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     tags = db.loads(clip["hashtags"], [])
     yt_id = google_api.upload_video(
-        uid, clip["file_path"], clip["title"], build_description(clip, s), tags,
+        uid, str(local_mp4), clip["title"], build_description(clip, s), tags,
         publish_at, made_for_kids=bool(s.get("made_for_kids")),
     )
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")

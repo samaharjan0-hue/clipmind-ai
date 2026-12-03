@@ -104,13 +104,23 @@ def process_job(job_id: int) -> None:
         fonts = available_fonts()
         made: list[int] = []
         for i, c in enumerate(clips, 1):
-            _set(job_id, "rendering", 50 + int(40 * (i - 1) / len(clips)),
-                 f"Rendering clip {i}/{len(clips)} with subtitles & clean audio")
+            base_pct = 50 + int(40 * (i - 1) / len(clips))
+            span_pct = max(1, int(40 / len(clips)))
+            _set(job_id, "rendering", base_pct, f"Rendering clip {i}/{len(clips)} (0%)")
             style, sig = choose_style(uid, c["mood"], fonts, s["format"])
             name = f"clip_{job_id}_{i}_{int(time.time())}"
             out = out_dir / f"{name}.mp4"
             gc.collect()
-            render_clip(source, c, words, style, s["format"], workdir, out, i)
+
+            def on_render_pct(f: float, _i=i, _b=base_pct, _s=span_pct) -> None:
+                _set(
+                    job_id,
+                    "rendering",
+                    min(90, _b + int(f * _s)),
+                    f"Rendering clip {_i}/{len(clips)} ({int(f * 100)}%)",
+                )
+
+            render_clip(source, c, words, style, s["format"], workdir, out, i, on_progress=on_render_pct)
             thumb = out_dir / f"{name}.jpg"
             try:
                 thumbnail(out, thumb, at=min(1.5, (c["end"] - c["start"]) / 2))

@@ -144,7 +144,7 @@ def _pick_script_font(words: list[Word], chosen: str) -> tuple[str, bool]:
 
 
 def build_ass(words: list[Word], style: dict, hook: str, title: str, duration: float,
-              width: int, height: int, path: Path) -> None:
+              width: int, height: int, path: Path, *, fast_cloud: bool = False) -> None:
     short = height > width
     scale = (width / 1080.0) if short else (width / 1920.0)
     base = (88 if short else 70) * scale * style.get("size_jitter", 1.0)
@@ -208,15 +208,20 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             key = max(ch, key=lambda x: len(x["w"]))
             parts = [f"{{\\c{acc}}}{_esc(x['w'], up)}{{\\c{txt}}}" if x is key and len(x["w"]) > 3
                      else _esc(x["w"], up) for x in ch]
-            add(c_start, c_end, "{\\fscx70\\fscy70\\t(0,90,\\fscx108\\fscy108)\\t(90,150,\\fscx100\\fscy100)}" + " ".join(parts))
+            fx = "" if fast_cloud else "{\\fscx70\\fscy70\\t(0,90,\\fscx108\\fscy108)\\t(90,150,\\fscx100\\fscy100)}"
+            add(c_start, c_end, fx + " ".join(parts))
         elif anim == "word":
             color = f"\\c{acc}" if ci % 3 == 2 else ""
-            add(c_start, c_end, f"{{\\fscx55\\fscy55{color}\\t(0,80,\\fscx100\\fscy100)}}" + _esc(ch[0]["w"], up))
+            if fast_cloud:
+                add(c_start, c_end, (f"{{{color}}}" if color else "") + _esc(ch[0]["w"], up))
+            else:
+                add(c_start, c_end, f"{{\\fscx55\\fscy55{color}\\t(0,80,\\fscx100\\fscy100)}}" + _esc(ch[0]["w"], up))
         else:  # block
-            add(c_start, c_end, "{\\fad(60,40)}" + " ".join(_esc(x["w"], up) for x in ch))
+            add(c_start, c_end, ("" if fast_cloud else "{\\fad(60,40)}") + " ".join(_esc(x["w"], up) for x in ch))
 
     if hook:
-        add(0, min(3.0, duration), "{\\fad(120,220)\\fscx80\\fscy80\\t(0,140,\\fscx100\\fscy100)}" + _esc(hook, True), "Hook", 2)
+        hfx = "" if fast_cloud else "{\\fad(120,220)\\fscx80\\fscy80\\t(0,140,\\fscx100\\fscy100)}"
+        add(0, min(3.0, duration), hfx + _esc(hook, True), "Hook", 2)
     if style.get("layout") == "framed" and title:
-        add(min(3.0, duration), duration, "{\\fad(200,0)}" + _esc(title, False), "Title", 1)
+        add(min(3.0, duration), duration, ("" if fast_cloud else "{\\fad(200,0)}") + _esc(title, False), "Title", 1)
     path.write_text(hdr + "\n".join(ev) + "\n", encoding="utf-8")

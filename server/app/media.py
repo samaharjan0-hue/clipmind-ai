@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -33,16 +34,52 @@ def ffmpeg_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def run_ffmpeg(args: list[str], cwd: str | None = None, timeout: int = 300) -> None:
-    cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", *args]
+def run_ffmpeg(
+    args: list[str],
+    cwd: str | None = None,
+    timeout: int = 600,
+    duration_s: float | None = None,
+    on_progress: Callable[[float], None] | None = None,
+) -> None:
+    if not (on_progress and duration_s and duration_s > 0):
+        cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-y", *args]
+        try:
+            p = subprocess.run(
+                cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
+            )
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError(f"Video rendering timed out after {timeout}s") from e
+        if p.returncode != 0:
+            raise RuntimeError(f"ffmpeg failed: {p.stderr[-1500:]}")
+        return
+
+    cmd = [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", "-nostats", "-y", *args]
+    p = subprocess.Popen(
+        cmd, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace"
+    )
+    deadline = time.time() + timeout
+    last_emit = 0.0
     try:
-        p = subprocess.run(
-            cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout
-        )
+        assert p.stdout is not None
+        for line in p.stdout:
+            if time.time() > deadline:
+                p.kill()
+                raise RuntimeError(f"Video rendering timed out after {timeout}s")
+            if line.startswith("out_time_us="):
+                try:
+                    us = int(line.split("=", 1)[1].strip())
+                    if us > 0 and time.time() - last_emit >= 1.5:
+                        last_emit = time.time()
+                        on_progress(min(us / (duration_s * 1_000_000.0), 0.99))
+                except ValueError:
+                    pass
+        rem = max(1.0, deadline - time.time())
+        _, err = p.communicate(timeout=rem)
     except subprocess.TimeoutExpired as e:
+        p.kill()
         raise RuntimeError(f"Video rendering timed out after {timeout}s") from e
     if p.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed: {p.stderr[-1500:]}")
+        raise RuntimeError(f"ffmpeg failed: {(err or '')[-1500:]}")
 
 
 def has_filter(name: str) -> bool:

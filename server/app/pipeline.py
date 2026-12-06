@@ -25,8 +25,19 @@ def _set(job_id: int, status: str, progress: int, message: str) -> None:
     db.update("jobs", job_id, status=status, progress=progress, message=message, updated_at=time.time())
 
 
+class DuplicateVideoError(ValueError):
+    pass
+
+
 def enqueue(user_id: str, *, video_id: str | None = None, url: str | None = None,
             title: str | None = None, candidate_id: int | None = None, trigger: str = "manual") -> int:
+    # Never clip the same video again for upload under this Gmail account
+    if video_id and db.is_video_already_clipped(user_id, video_id):
+        if candidate_id:
+            db.update("candidates", candidate_id, status="clipped")
+        raise DuplicateVideoError(
+            "This video was already clipped under your Gmail account — skipped to prevent duplicate uploads."
+        )
     # Prevent duplicate active/queued jobs for the same video
     if video_id:
         existing = db.one(
@@ -152,6 +163,7 @@ def process_job(job_id: int) -> None:
                     db.update("clips", cid, error=str(e)[:500])
         if job["candidate_id"]:
             db.update("candidates", job["candidate_id"], status="clipped")
+        db.mark_video_clipped(uid, info.get("id") or job.get("video_id"), info.get("title") or job.get("title"))
         _set(job_id, "done", 100, f"Created {len(made)} clips")
         db.log_activity(uid, "clips", f"Created {len(made)} clips from \"{info.get('title')}\"")
     except Exception as e:

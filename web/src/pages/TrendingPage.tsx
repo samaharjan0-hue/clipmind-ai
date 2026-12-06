@@ -69,6 +69,10 @@ export default function TrendingPage() {
       qc.invalidateQueries({ queryKey: ["jobs"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
+    onError: (e: Error) => {
+      setNotice(e.message);
+      qc.invalidateQueries({ queryKey: ["candidates"] });
+    },
   });
 
   const dismissMut = useMutation({

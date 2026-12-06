@@ -54,11 +54,18 @@ def auto_pick_if_needed(user_id: str) -> None:
                      (user_id,))["n"]
     if int(s.get("daily_videos", 2)) - done > 0 and pending == 0:
         for c in db.query(
-            "SELECT * FROM candidates WHERE user_id=? AND status='new' AND score>=35 ORDER BY score DESC LIMIT 1",
+            "SELECT * FROM candidates WHERE user_id=? AND status='new' AND score>=35 ORDER BY score DESC LIMIT 10",
             (user_id,),
         ):
-            pipeline.enqueue(user_id, video_id=c["video_id"], title=c["title"], candidate_id=c["id"], trigger="auto")
-            wake_worker()
+            if db.is_video_already_clipped(user_id, c["video_id"]):
+                db.update("candidates", c["id"], status="clipped")
+                continue
+            try:
+                pipeline.enqueue(user_id, video_id=c["video_id"], title=c["title"], candidate_id=c["id"], trigger="auto")
+                wake_worker()
+                break
+            except pipeline.DuplicateVideoError:
+                continue
 
 
 def run_discovery(user_id: str) -> dict | None:
@@ -109,21 +116,8 @@ def _tick_user(uid: str, channel_id: str | None) -> None:
         except Exception as e:
             db.log_activity(uid, "error", f"Discovery failed: {str(e)[:200]}")
             db.log_activity(uid, "discovery", "Discovery attempted")
-    # 3) automation mode: AI decides which videos to clip
-    if s.get("mode") == "auto":
-        day_start = now - 24 * 3600
-        done = db.one("SELECT COUNT(*) n FROM jobs WHERE user_id=? AND trigger='auto' AND created_at>?",
-                      (uid, day_start))["n"]
-        pending = db.one("SELECT COUNT(*) n FROM jobs WHERE user_id=? AND status NOT IN ('done','failed')",
-                         (uid,))["n"]
-        room = int(s.get("daily_videos", 2)) - done
-        if room > 0 and pending == 0:
-            for c in db.query(
-                "SELECT * FROM candidates WHERE user_id=? AND status='new' AND score>=35 ORDER BY score DESC LIMIT ?",
-                (uid, 1),
-            ):
-                pipeline.enqueue(uid, video_id=c["video_id"], title=c["title"], candidate_id=c["id"], trigger="auto")
-                wake_worker()
+    # 3) automation mode: AI decides which videos to clip (skipping already-clipped videos)
+    auto_pick_if_needed(uid)
     # 4) auto-post any ready clips at peak time
     if s.get("auto_upload") and channel_id:
         for c in db.query("SELECT id FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL "

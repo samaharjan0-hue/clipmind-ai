@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from app import auth, db, media, peak, render, styles
+from app import auth, config, db, media, peak, pipeline, render, styles
 from app.main import app
 
 
@@ -142,6 +142,19 @@ class ClipMindCoreTests(unittest.TestCase):
         self.assertIn("drive.file", drive_url)
         self.assertNotIn("youtube.", drive_url)
         self.assertNotIn("include_granted_scopes", drive_url)
+
+    def test_nepal_default_audience_timezone_and_no_duplicate_clipping(self) -> None:
+        # Default Peak-Time audience timezone is Nepal (Asia/Kathmandu)
+        self.assertEqual(config.DEFAULT_SETTINGS["audience_timezone"], "Asia/Kathmandu")
+        self.assertEqual(str(peak.audience_tz(config.DEFAULT_SETTINGS)), "Asia/Kathmandu")
+
+        # Never clip the same video again under the same Gmail account
+        uid = "test_user_dedup"
+        vid = "dQw4w9WgXcQ"
+        db.mark_video_clipped(uid, vid, "Already Clipped Video")
+        self.assertTrue(db.is_video_already_clipped(uid, vid))
+        with self.assertRaises(pipeline.DuplicateVideoError):
+            pipeline.enqueue(uid, video_id=vid, title="Already Clipped Video", trigger="manual")
 
 
 if __name__ == "__main__":

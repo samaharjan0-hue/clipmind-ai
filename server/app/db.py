@@ -131,6 +131,13 @@ CREATE TABLE IF NOT EXISTS login_codes (
     user_id TEXT NOT NULL,
     expires REAL
 );
+CREATE TABLE IF NOT EXISTS clipped_history (
+    user_id TEXT NOT NULL,
+    video_id TEXT NOT NULL,
+    title TEXT,
+    created_at REAL,
+    PRIMARY KEY (user_id, video_id)
+);
 """
 
 
@@ -157,7 +164,39 @@ def init_db() -> None:
     ):
         if col not in cols:
             c.execute(f"ALTER TABLE users ADD COLUMN {col} {spec}")
+    # Backfill permanent per-Gmail clipped video history from existing clips & completed jobs
+    c.execute(
+        "INSERT OR IGNORE INTO clipped_history(user_id, video_id, title, created_at) "
+        "SELECT user_id, video_id, source_title, created_at FROM clips "
+        "WHERE video_id IS NOT NULL AND video_id != ''"
+    )
+    c.execute(
+        "INSERT OR IGNORE INTO clipped_history(user_id, video_id, title, created_at) "
+        "SELECT user_id, video_id, title, created_at FROM jobs "
+        "WHERE status='done' AND video_id IS NOT NULL AND video_id != ''"
+    )
     c.commit()
+
+
+def is_video_already_clipped(user_id: str, video_id: str | None) -> bool:
+    if not video_id:
+        return False
+    if one("SELECT 1 FROM clipped_history WHERE user_id=? AND video_id=?", (user_id, video_id)):
+        return True
+    if one("SELECT 1 FROM clips WHERE user_id=? AND video_id=? LIMIT 1", (user_id, video_id)):
+        return True
+    if one("SELECT 1 FROM jobs WHERE user_id=? AND video_id=? AND status='done' LIMIT 1", (user_id, video_id)):
+        return True
+    return False
+
+
+def mark_video_clipped(user_id: str, video_id: str | None, title: str | None = None) -> None:
+    if not video_id:
+        return
+    execute(
+        "INSERT OR IGNORE INTO clipped_history(user_id, video_id, title, created_at) VALUES(?,?,?,?)",
+        (user_id, video_id, (title or "")[:200], time.time()),
+    )
 
 
 def query(sql: str, params: tuple | list = ()) -> list[dict]:

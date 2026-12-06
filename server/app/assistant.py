@@ -18,9 +18,11 @@ def _context(user_id: str) -> str:
     counts = {r["status"]: r["n"] for r in db.query(
         "SELECT status, COUNT(*) n FROM clips WHERE user_id=? GROUP BY status", (user_id,))}
     jobs = db.query("SELECT title,status,progress FROM jobs WHERE user_id=? ORDER BY id DESC LIMIT 5", (user_id,))
+    clipped_cnt = db.one("SELECT COUNT(*) n FROM clipped_history WHERE user_id=?", (user_id,))["n"]
     s_public = {k: v for k, v in s.items() if k not in ("gemini_api_key", "youtube_cookies")}
     return (f"User: {user['email']} | YouTube channel: {user['channel_title'] or 'not linked'}\n"
-            f"Settings: {json.dumps(s_public)}\nClip counts: {counts}\nRecent jobs: {jobs}\n"
+            f"Settings: {json.dumps(s_public)}\nClip counts: {counts} | Unique videos already clipped: {clipped_cnt}\n"
+            f"Recent jobs: {jobs}\n"
             f"Today's learned summary: {mem.get('summary', 'not learned yet')}\n"
             f"Trending topics: {mem.get('trending_topics', [])[:10]}")
 
@@ -37,7 +39,13 @@ def chat(user_id: str, message: str) -> str:
         Args:
             url: Full YouTube video link.
         """
-        jid = pipeline.enqueue(user_id, url=url, trigger="assistant")
+        from . import media
+
+        vid = media.extract_video_id(url.strip())
+        try:
+            jid = pipeline.enqueue(user_id, video_id=vid, url=url, trigger="assistant")
+        except pipeline.DuplicateVideoError as e:
+            return str(e)
         scheduler.wake_worker()
         return f"queued job {jid}"
 

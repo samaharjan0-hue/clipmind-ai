@@ -369,11 +369,29 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
           </div>
           <div>
             <label className="label flex items-center justify-between">
-              <span>Your Timezone (IANA)</span>
+              <span>Peak-Time Audience Timezone</span>
+              <button
+                type="button"
+                onClick={() => set("audience_timezone", "Asia/Kathmandu")}
+                className="text-[10px] text-emerald-300 hover:underline normal-case"
+              >
+                Set Nepal (NPT)
+              </button>
+            </label>
+            <input
+              className="input"
+              value={form.audience_timezone}
+              onChange={(e) => set("audience_timezone", e.target.value)}
+              placeholder="Asia/Kathmandu (Nepal)"
+            />
+          </div>
+          <div>
+            <label className="label flex items-center justify-between">
+              <span>Your Local Timezone (IANA)</span>
               <button
                 type="button"
                 onClick={() => {
-                  const raw = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+                  const raw = Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Kathmandu";
                   set("timezone", raw === "Asia/Katmandu" ? "Asia/Kathmandu" : raw);
                 }}
                 className="text-[10px] text-violet-300 hover:underline normal-case"
@@ -385,7 +403,7 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
               className="input"
               value={form.timezone}
               onChange={(e) => set("timezone", e.target.value)}
-              placeholder="Asia/Kathmandu, America/New_York, Europe/London..."
+              placeholder="Asia/Kathmandu"
             />
           </div>
           <div>

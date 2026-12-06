@@ -130,8 +130,13 @@ def discover(user_id: str) -> dict:
         for it in _details(user_id, new_ids):
             found[it["id"]] = _to_candidate(it, "trend-search")
 
-    # 3) filter
+    # 3) filter (never re-suggest a video already seen, clipped, or uploaded by this Gmail account)
     existing = {r["video_id"] for r in db.query("SELECT video_id FROM candidates WHERE user_id=?", (user_id,))}
+    existing |= {r["video_id"] for r in db.query("SELECT video_id FROM clipped_history WHERE user_id=?", (user_id,))}
+    existing |= {
+        r["video_id"]
+        for r in db.query("SELECT video_id FROM clips WHERE user_id=? AND video_id IS NOT NULL", (user_id,))
+    }
     lo, hi = s["min_source_minutes"] * 60, s["max_source_minutes"] * 60
     cands = [
         c

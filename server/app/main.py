@@ -252,8 +252,9 @@ def put_settings(body: dict, uid: str = Depends(current_user)):
             data[secret_key] = ""
         elif val:
             data[secret_key] = str(val).strip()
-    if "timezone" in data and data["timezone"] in TZ_ALIASES:
-        data["timezone"] = TZ_ALIASES[data["timezone"]]
+    for tz_key in ("timezone", "audience_timezone"):
+        if tz_key in data and data[tz_key] in TZ_ALIASES:
+            data[tz_key] = TZ_ALIASES[data[tz_key]]
     for k in ("daily_videos", "clips_per_video", "daily_upload_limit", "clip_min_seconds", "clip_max_seconds",
               "min_views", "min_source_minutes", "max_source_minutes", "learning_hour"):
         if k in data:
@@ -319,7 +320,10 @@ def clip_candidate(cid: int, uid: str = Depends(current_user)):
     c = db.one("SELECT * FROM candidates WHERE id=? AND user_id=?", (cid, uid))
     if not c:
         raise HTTPException(404)
-    jid = pipeline.enqueue(uid, video_id=c["video_id"], title=c["title"], candidate_id=cid, trigger="manual")
+    try:
+        jid = pipeline.enqueue(uid, video_id=c["video_id"], title=c["title"], candidate_id=cid, trigger="manual")
+    except pipeline.DuplicateVideoError as e:
+        raise HTTPException(409, str(e))
     scheduler.wake_worker()
     return {"job_id": jid}
 
@@ -339,7 +343,10 @@ def clip_url(body: UrlIn, uid: str = Depends(current_user)):
     vid = media.extract_video_id(body.url.strip())
     if not vid:
         raise HTTPException(400, "That does not look like a YouTube link")
-    jid = pipeline.enqueue(uid, video_id=vid, url=media.video_url(vid), trigger="manual")
+    try:
+        jid = pipeline.enqueue(uid, video_id=vid, url=media.video_url(vid), trigger="manual")
+    except pipeline.DuplicateVideoError as e:
+        raise HTTPException(409, str(e))
     scheduler.wake_worker()
     return {"job_id": jid}
 

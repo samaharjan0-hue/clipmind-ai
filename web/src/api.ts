@@ -124,6 +124,52 @@ export interface Settings {
   gemini_api_key_set?: boolean;
   youtube_cookies?: string;
   youtube_cookies_set?: boolean;
+  download_proxy?: string;
+  download_proxy_set?: boolean;
+  upload_proxy?: string;
+  upload_proxy_set?: boolean;
+}
+
+export interface HistoryItem {
+  video_id: string;
+  title?: string | null;
+  channel_title?: string | null;
+  thumbnail?: string | null;
+  clip_count: number;
+  uploaded_count: number;
+  youtube_ids: string[];
+  created_at: number;
+  updated_at: number;
+}
+
+export interface ProxyTestResult {
+  ok: boolean;
+  ip?: string;
+  detail?: string;
+}
+
+export interface DriveSyncSummary {
+  synced: boolean;
+  file_id?: string;
+  history_count?: number;
+  reason?: string;
+}
+
+export interface DriveRestoreSummary {
+  restored: boolean;
+  file_id?: string;
+  reason?: string;
+  restored_settings?: boolean;
+  restored_history?: number;
+  restored_memory?: boolean;
+  restored_slot_stats?: number;
+}
+
+export interface DriveSyncResult {
+  ok: boolean;
+  message?: string;
+  synced?: DriveSyncSummary;
+  restored?: DriveRestoreSummary;
 }
 
 export interface Candidate {

@@ -19,7 +19,7 @@ def _context(user_id: str) -> str:
         "SELECT status, COUNT(*) n FROM clips WHERE user_id=? GROUP BY status", (user_id,))}
     jobs = db.query("SELECT title,status,progress FROM jobs WHERE user_id=? ORDER BY id DESC LIMIT 5", (user_id,))
     clipped_cnt = db.one("SELECT COUNT(*) n FROM clipped_history WHERE user_id=?", (user_id,))["n"]
-    s_public = {k: v for k, v in s.items() if k not in ("gemini_api_key", "youtube_cookies")}
+    s_public = {k: v for k, v in s.items() if k not in db.SECRET_SETTING_KEYS}
     return (f"User: {user['email']} | YouTube channel: {user['channel_title'] or 'not linked'}\n"
             f"Settings: {json.dumps(s_public)}\nClip counts: {counts} | Unique videos already clipped: {clipped_cnt}\n"
             f"Recent jobs: {jobs}\n"

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, Clock, ExternalLink, Eye, Loader2, Sparkles, ThumbsUp } from "lucide-react";
-import { api, fmtDateTime, fmtNumber, ScheduleData } from "../api";
+import { CalendarClock, Clock, ExternalLink, Eye, Flame, Loader2, Sparkles, ThumbsUp } from "lucide-react";
+import { api, fmtDateTime, fmtNumber, ScheduleData, Settings } from "../api";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -9,6 +9,11 @@ export default function SchedulePage() {
     queryKey: ["schedule"],
     queryFn: () => api("/api/schedule"),
     refetchInterval: 15000,
+  });
+
+  const { data: settings } = useQuery<Settings>({
+    queryKey: ["settings"],
+    queryFn: () => api("/api/settings"),
   });
 
   if (isLoading || !data) {
@@ -42,14 +47,30 @@ export default function SchedulePage() {
             · Continuously self-tunes from your real YouTube view performance.
           </p>
         </div>
-        {data.next_peak && (
-          <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/25 px-4 py-2.5 text-xs">
-            <div className="text-emerald-300 font-semibold flex items-center gap-1.5">
-              <Sparkles className="h-3.5 w-3.5" /> Next AI Peak Slot
+        <div className="flex flex-wrap items-stretch gap-3">
+          <div className="rounded-xl bg-violet-500/15 border border-violet-400/25 px-4 py-2.5 text-xs">
+            <div className="text-violet-300 font-semibold flex items-center gap-1.5">
+              <Flame className="h-3.5 w-3.5" /> 24/7 Daily Target
             </div>
-            <div className="text-white font-bold text-sm mt-0.5">{fmtDateTime(data.next_peak)}</div>
+            <div className="text-white font-bold text-sm mt-0.5">
+              {settings?.daily_upload_limit ?? 8} uploads / 24h{" "}
+              <span className="text-[11px] font-normal text-violet-200/80">(5–10/day cadence)</span>
+            </div>
+            <div className="text-[11px] text-ink-400 mt-0.5">
+              {data.audience_timezone === "Asia/Kathmandu"
+                ? "Nepal peak windows (NPT): 7–9 AM · 12–2 PM · 6–10 PM"
+                : `Peak windows (${data.audience_timezone}): Morning · Lunch · Evening`}
+            </div>
           </div>
-        )}
+          {data.next_peak && (
+            <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/25 px-4 py-2.5 text-xs">
+              <div className="text-emerald-300 font-semibold flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5" /> Next AI Peak Slot
+              </div>
+              <div className="text-white font-bold text-sm mt-0.5">{fmtDateTime(data.next_peak)}</div>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 7x24 Audience Peak Heatmap */}

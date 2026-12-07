@@ -16,6 +16,22 @@ WEEKDAY = [0.15, 0.08, 0.05, 0.04, 0.04, 0.08, 0.3, 0.5, 0.45, 0.4, 0.45, 0.6,
 WEEKEND = [0.25, 0.15, 0.08, 0.05, 0.04, 0.06, 0.15, 0.3, 0.5, 0.7, 0.85, 0.9,
            0.9, 0.85, 0.85, 0.85, 0.9, 0.95, 1.0, 1.0, 0.95, 0.85, 0.65, 0.4]
 
+# Nepal / South-Asia short-form viewer activity by local hour (0-23):
+# morning tea/commute (07-09), midday/lunch (11-14), after-work/school (16-18),
+# prime evening peak (18-22), and pre-sleep Shorts binge (22-23).
+NEPAL_WEEKDAY = [
+    0.26, 0.14, 0.08, 0.06, 0.08, 0.24,
+    0.48, 0.68, 0.72, 0.62, 0.64, 0.76,
+    0.86, 0.84, 0.74, 0.76, 0.86, 0.94,
+    0.98, 1.00, 1.00, 0.96, 0.88, 0.64,
+]
+NEPAL_WEEKEND = [
+    0.32, 0.18, 0.10, 0.07, 0.08, 0.20,
+    0.38, 0.58, 0.76, 0.86, 0.90, 0.92,
+    0.92, 0.88, 0.86, 0.88, 0.92, 0.96,
+    1.00, 1.00, 0.98, 0.94, 0.86, 0.66,
+]
+
 # Worldwide YouTube regions -> representative primary audience timezone
 REGION_TZ: dict[str, str] = {
     "GLOBAL": "UTC",
@@ -95,6 +111,13 @@ def slot_of(dt_local: datetime) -> int:
 
 
 def slot_weights(user_id: str) -> dict[int, float]:
+    s = db.get_settings(user_id)
+    region = str(s.get("region") or "").upper()
+    tz_name = str(audience_tz(s))
+    is_nepal = region == "NP" or tz_name == "Asia/Kathmandu"
+    is_south_asia = is_nepal or region in {"IN", "PK", "BD", "LK"} or tz_name in {
+        "Asia/Kolkata", "Asia/Karachi", "Asia/Dhaka", "Asia/Colombo",
+    }
     mem = db.latest_memory(user_id)
     boost = {int(h) for h in (mem.get("best_posting_hours_local") or []) if str(h).isdigit()}
     stats = {r["slot"]: r for r in db.query("SELECT * FROM slot_stats WHERE user_id=?", (user_id,))}
@@ -102,7 +125,12 @@ def slot_weights(user_id: str) -> dict[int, float]:
     mean = sum(avg) / len(avg) if avg else 0
     weights: dict[int, float] = {}
     for dow in range(7):
-        curve = WEEKEND if dow >= 5 else WEEKDAY
+        if is_south_asia:
+            # In Nepal Saturday (dow==5) is the main public weekend; elsewhere Sat/Sun.
+            is_wknd = (dow == 5) if is_nepal else (dow >= 5)
+            curve = NEPAL_WEEKEND if is_wknd else NEPAL_WEEKDAY
+        else:
+            curve = WEEKEND if dow >= 5 else WEEKDAY
         for h in range(24):
             w = curve[h] + (0.25 if h in boost else 0)
             r = stats.get(dow * 24 + h)
@@ -113,7 +141,12 @@ def slot_weights(user_id: str) -> dict[int, float]:
 
 
 def next_slot(user_id: str) -> datetime:
-    """Return the next best UTC publish time respecting daily limit + gap."""
+    """Return the next best UTC publish time respecting daily limit + gap.
+
+    Cleanly fits 5-10+ uploads per 24 hours across prime local viewing windows
+    (morning, lunch, evening, night) without pushing slots days out or
+    violating minimum spacing.
+    """
     s = db.get_settings(user_id)
     tz = audience_tz(s)
     weights = slot_weights(user_id)
@@ -124,24 +157,57 @@ def next_slot(user_id: str) -> datetime:
             (user_id,),
         )
     ]
-    gap = timedelta(hours=float(s.get("min_gap_hours", 3)))
-    limit = int(s.get("daily_upload_limit", 3))
+    limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
+    gap = timedelta(hours=max(1.0, float(s.get("min_gap_hours", 2))))
+    eff_gap = min(gap, timedelta(hours=max(1.0, 20.0 / limit))) if limit >= 6 else gap
+
     now = datetime.now(timezone.utc)
-    start = (now + timedelta(minutes=45)).replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
+    now_local = now.astimezone(tz)
+    base_local = now_local + timedelta(minutes=20)
+    rem = base_local.minute % 15
+    if rem:
+        base_local = base_local + timedelta(minutes=15 - rem)
+    start = base_local.replace(second=0, microsecond=0).astimezone(timezone.utc)
+
+    # Search 10 days ahead in 15-minute increments so fractional gaps (e.g. 2.5h, 1.67h) pack cleanly
     options: list[tuple[float, datetime]] = []
-    for i in range(24 * 10):
-        t = start + timedelta(hours=i)
+    pack_window = eff_gap + timedelta(minutes=15)
+    for step in range(4 * 24 * 10):
+        t = start + timedelta(minutes=15 * step)
         local = t.astimezone(tz)
         same_day = sum(1 for x in taken if x.astimezone(tz).date() == local.date())
-        if same_day >= limit or any(abs(x - t) < gap for x in taken):
+        if same_day >= limit or any(abs(x - t) < eff_gap for x in taken):
             continue
-        score = weights[slot_of(local)] - 0.012 * i  # prefer sooner when similar
+        hours_from_now = (t - now).total_seconds() / 3600.0
+        day_bucket = int(hours_from_now // 24)
+        # Prefer prime slots inside the current 24h window before spilling into future days,
+        # while avoiding deep-night hours (01:00-04:59) unless needed.
+        tidy_bonus = 0.025 if local.minute == 0 else (0.012 if local.minute == 30 else 0.0)
+        # For high-frequency schedules (6-12/day), gently reward slots that pack cleanly at
+        # eff_gap spacing from an existing slot so dead zones don't push uploads into day +2.
+        pack_bonus = (
+            0.08
+            if limit >= 6 and taken and min(abs(x - t) for x in taken) <= pack_window
+            else 0.0
+        )
+        score = weights[slot_of(local)] + tidy_bonus + pack_bonus - 0.004 * hours_from_now - 0.75 * day_bucket
         options.append((score, t))
     if not options:
         return start + timedelta(days=10)
     options.sort(key=lambda o: o[0], reverse=True)
-    pick = random.choice(options[:4]) if random.random() < 0.12 else options[0]  # explore a bit
-    return pick[1] + timedelta(minutes=random.randint(0, 12))
+    best_score = options[0][0]
+    top = [o for o in options[:4] if best_score - o[0] <= 0.025]
+    pick = random.choice(top) if len(top) > 1 and random.random() < 0.12 else options[0]
+    chosen = pick[1]
+    if limit >= 6:
+        return chosen
+    jittered = chosen + timedelta(minutes=random.randint(0, 10))
+    if (
+        jittered.astimezone(tz).date() == chosen.astimezone(tz).date()
+        and all(abs(x - jittered) >= eff_gap for x in taken)
+    ):
+        return jittered
+    return chosen
 
 
 def record_performance(user_id: str, publish_at_iso: str, views: int) -> None:

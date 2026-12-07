@@ -1,15 +1,19 @@
 """Smoke and integration tests for ClipMind AI backend."""
 from __future__ import annotations
 
+import json
 import os
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from app import auth, config, db, media, peak, pipeline, render, styles
-from app.main import app
+from app import assistant, auth, config, db, google_api, media, peak, pipeline, render, scheduler, styles
+from app.main import app, current_user
 
 
 class ClipMindCoreTests(unittest.TestCase):
@@ -101,6 +105,10 @@ class ClipMindCoreTests(unittest.TestCase):
         self.assertEqual(root.status_code, 200)
         self.assertIn("ClipMind AI", root.text)
 
+        hist_spa = client.get("/history")
+        self.assertEqual(hist_spa.status_code, 200)
+        self.assertIn("ClipMind AI", hist_spa.text)
+
     def test_worldwide_features(self) -> None:
         client = TestClient(app)
         # 1) Global regions & languages metadata
@@ -155,6 +163,357 @@ class ClipMindCoreTests(unittest.TestCase):
         self.assertTrue(db.is_video_already_clipped(uid, vid))
         with self.assertRaises(pipeline.DuplicateVideoError):
             pipeline.enqueue(uid, video_id=vid, title="Already Clipped Video", trigger="manual")
+
+    def _ensure_user(self, uid: str, email: str = "test@example.com") -> None:
+        now = time.time()
+        db.execute(
+            "INSERT OR REPLACE INTO users(id, email, name, created_at) VALUES(?,?,?,?)",
+            (uid, email, "Test User", now),
+        )
+
+    def test_clipped_history_api_upsert_and_allow_reclip(self) -> None:
+        uid = "test_user_history_api"
+        self._ensure_user(uid, "history@example.com")
+        vid1 = "abc123XYZ01"
+        vid2 = "def456UVW02"
+
+        # First mark with full metadata
+        db.mark_video_clipped(
+            uid,
+            vid1,
+            title="Nepal Podcast Ep 1",
+            channel_title="Kathmandu Talks",
+            thumbnail="https://i.ytimg.com/vi/abc123XYZ01/hqdefault.jpg",
+            clip_count=3,
+        )
+        # Second upsert adds first YouTube Short ID without losing metadata
+        db.mark_video_clipped(uid, vid1, youtube_id="short_yt_001")
+        # Duplicate youtube_id is deduplicated; second unique ID increments uploaded_count
+        db.mark_video_clipped(uid, vid1, youtube_id="short_yt_001")
+        db.mark_video_clipped(uid, vid1, youtube_id="short_yt_002")
+
+        time.sleep(0.02)
+        db.mark_video_clipped(uid, vid2, title="Second Video", channel_title="Nepal Tech", clip_count=2)
+
+        self.assertTrue(db.is_video_already_clipped(uid, vid1))
+        with self.assertRaises(pipeline.DuplicateVideoError):
+            pipeline.enqueue(uid, video_id=vid1, title="Nepal Podcast Ep 1", trigger="manual")
+
+        client = TestClient(app)
+        app.dependency_overrides[current_user] = lambda: uid
+        try:
+            res = client.get("/api/history")
+            self.assertEqual(res.status_code, 200)
+            items = res.json()
+            self.assertEqual(len(items), 2)
+            # Newest-first ordering
+            self.assertEqual(items[0]["video_id"], vid2)
+            self.assertEqual(items[1]["video_id"], vid1)
+
+            row1 = items[1]
+            self.assertEqual(row1["title"], "Nepal Podcast Ep 1")
+            self.assertEqual(row1["channel_title"], "Kathmandu Talks")
+            self.assertEqual(row1["thumbnail"], "https://i.ytimg.com/vi/abc123XYZ01/hqdefault.jpg")
+            self.assertEqual(row1["clip_count"], 3)
+            self.assertEqual(row1["uploaded_count"], 2)
+            self.assertEqual(row1["youtube_ids"], ["short_yt_001", "short_yt_002"])
+            self.assertGreater(row1["created_at"], 0)
+            self.assertGreaterEqual(row1["updated_at"], row1["created_at"])
+
+            # Delete from history -> Allow Re-clip
+            del_res = client.delete(f"/api/history/{vid1}")
+            self.assertEqual(del_res.status_code, 200)
+            self.assertEqual(del_res.json(), {"ok": True})
+            self.assertFalse(db.is_video_already_clipped(uid, vid1))
+
+            after = client.get("/api/history").json()
+            self.assertEqual([x["video_id"] for x in after], [vid2])
+
+            # Enqueue now succeeds after Allow Re-clip
+            jid = pipeline.enqueue(uid, video_id=vid1, title="Nepal Podcast Ep 1", trigger="manual")
+            self.assertIsInstance(jid, int)
+        finally:
+            app.dependency_overrides.pop(current_user, None)
+
+    def test_export_import_user_state_survives_db_wipe(self) -> None:
+        uid = "test_user_state_roundtrip"
+        self._ensure_user(uid, "roundtrip@example.com")
+
+        # 1) Populate settings (mix of non-secrets, populated secrets, and empty secrets)
+        db.save_settings(
+            uid,
+            {
+                "mode": "auto",
+                "daily_videos": 4,
+                "daily_upload_limit": 9,
+                "min_gap_hours": 2,
+                "audience_timezone": "Asia/Kathmandu",
+                "download_proxy": "http://dluser:dlpass@10.0.0.1:8080",
+                "upload_proxy": "socks5://10.0.0.2:1080",
+                "gemini_api_key": "",
+                "youtube_cookies": "",
+            },
+        )
+        # 2) Populate clipped_history
+        db.mark_video_clipped(
+            uid,
+            "vidPersist1",
+            title="Persisted Video",
+            channel_title="Creator NP",
+            clip_count=3,
+            youtube_id="ytShort999",
+        )
+        # 3) Populate AI Brain memory
+        mem_payload = {"day": 7, "summary": "Nepal comedy hooks perform best at 8 PM NPT", "trending_topics": ["nepal", "tech"]}
+        db.execute(
+            "INSERT INTO memory(user_id, data, sources, created_at) VALUES(?,?,?,?)",
+            (uid, json.dumps(mem_payload), json.dumps(["https://example.com"]), 1700000500.0),
+        )
+        # 4) Populate peak-time slot_stats
+        db.execute(
+            "INSERT INTO slot_stats(user_id, slot, posts, score_sum) VALUES(?,?,?,?)",
+            (uid, 5 * 24 + 20, 4, 3800.0),
+        )
+
+        exported = db.export_user_state(uid)
+        # Empty secrets are excluded; populated secrets & state are exported
+        self.assertNotIn("gemini_api_key", exported["settings"])
+        self.assertNotIn("youtube_cookies", exported["settings"])
+        self.assertEqual(exported["settings"]["download_proxy"], "http://dluser:dlpass@10.0.0.1:8080")
+        self.assertEqual(exported["settings"]["upload_proxy"], "socks5://10.0.0.2:1080")
+        serialized = json.dumps(exported)
+
+        # Simulate Render ephemeral disk wipe / fresh DB restart
+        for table in ("settings", "clipped_history", "memory", "slot_stats"):
+            db.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
+        self.assertFalse(db.is_video_already_clipped(uid, "vidPersist1"))
+        self.assertEqual(db.list_clipped_history(uid), [])
+        self.assertEqual(db.latest_memory(uid), {})
+        self.assertEqual(db.query("SELECT * FROM slot_stats WHERE user_id=?", (uid,)), [])
+
+        # Restore from exported JSON
+        summary = db.import_user_state(uid, json.loads(serialized))
+        self.assertTrue(summary["restored_settings"])
+        self.assertEqual(summary["restored_history"], 1)
+        self.assertTrue(summary["restored_memory"])
+        self.assertEqual(summary["restored_slots"], 1)
+
+        # Verify every component survived the wipe
+        restored_s = db.get_settings(uid)
+        self.assertEqual(restored_s["daily_upload_limit"], 9)
+        self.assertEqual(restored_s["daily_videos"], 4)
+        self.assertEqual(restored_s["audience_timezone"], "Asia/Kathmandu")
+        self.assertEqual(restored_s["download_proxy"], "http://dluser:dlpass@10.0.0.1:8080")
+        self.assertEqual(restored_s["upload_proxy"], "socks5://10.0.0.2:1080")
+
+        self.assertTrue(db.is_video_already_clipped(uid, "vidPersist1"))
+        hist = db.list_clipped_history(uid)
+        self.assertEqual(len(hist), 1)
+        self.assertEqual(hist[0]["title"], "Persisted Video")
+        self.assertEqual(hist[0]["channel_title"], "Creator NP")
+        self.assertEqual(hist[0]["clip_count"], 3)
+        self.assertEqual(hist[0]["uploaded_count"], 1)
+        self.assertEqual(hist[0]["youtube_ids"], ["ytShort999"])
+
+        restored_mem = db.latest_memory(uid)
+        self.assertEqual(restored_mem["day"], 7)
+        self.assertIn("Nepal comedy hooks", restored_mem["summary"])
+
+        restored_slots = db.query("SELECT slot, posts, score_sum FROM slot_stats WHERE user_id=?", (uid,))
+        self.assertEqual(len(restored_slots), 1)
+        self.assertEqual(restored_slots[0]["slot"], 5 * 24 + 20)
+        self.assertEqual(restored_slots[0]["posts"], 4)
+        self.assertAlmostEqual(restored_slots[0]["score_sum"], 3800.0)
+
+    def test_proxy_wiring_and_secret_masking(self) -> None:
+        uid = "test_user_proxies"
+        self._ensure_user(uid, "proxy@example.com")
+
+        # 1) media._yt_base_opts proxy resolution (explicit arg vs DOWNLOAD_PROXY env vs none)
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            with mock.patch.dict(os.environ, {"DOWNLOAD_PROXY": ""}, clear=False):
+                opts_none = media._yt_base_opts(None, tmp_dir, proxy=None)
+                self.assertNotIn("proxy", opts_none)
+
+                opts_explicit = media._yt_base_opts(None, tmp_dir, proxy="socks5://127.0.0.1:1080")
+                self.assertEqual(opts_explicit["proxy"], "socks5://127.0.0.1:1080")
+
+            with mock.patch.dict(os.environ, {"DOWNLOAD_PROXY": "http://envproxy:3128"}, clear=False):
+                opts_env = media._yt_base_opts(None, tmp_dir, proxy=None)
+                self.assertEqual(opts_env["proxy"], "http://envproxy:3128")
+                opts_override = media._yt_base_opts(None, tmp_dir, proxy="https://user-proxy:8443")
+                self.assertEqual(opts_override["proxy"], "https://user-proxy:8443")
+
+        # 2) Secret masking in PUT/GET /api/settings and GET /api/dashboard
+        secret_dl = "http://dl_user:superSecretDL@proxy-dl.internal:8080"
+        secret_ul = "socks5://ul_user:superSecretUL@proxy-ul.internal:1080"
+        secret_gem = "AIzaSySecretKeyTestValue12345"
+        secret_ck = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tsecretCookieVal"
+
+        client = TestClient(app)
+        app.dependency_overrides[current_user] = lambda: uid
+        try:
+            put_res = client.put(
+                "/api/settings",
+                json={
+                    "download_proxy": secret_dl,
+                    "upload_proxy": secret_ul,
+                    "gemini_api_key": secret_gem,
+                    "youtube_cookies": secret_ck,
+                },
+            )
+            self.assertEqual(put_res.status_code, 200)
+            for resp in (put_res, client.get("/api/settings")):
+                self.assertEqual(resp.status_code, 200)
+                body = resp.json()
+                raw_text = resp.text
+                for key, secret_val in (
+                    ("download_proxy", secret_dl),
+                    ("upload_proxy", secret_ul),
+                    ("gemini_api_key", secret_gem),
+                    ("youtube_cookies", secret_ck),
+                ):
+                    self.assertEqual(body[key], "")
+                    self.assertTrue(body[f"{key}_set"])
+                    self.assertNotIn(secret_val, raw_text)
+                    self.assertNotIn("superSecret", raw_text)
+
+            dash = client.get("/api/dashboard")
+            self.assertEqual(dash.status_code, 200)
+            dash_settings = dash.json()["settings"]
+            for key in ("download_proxy", "upload_proxy", "gemini_api_key", "youtube_cookies"):
+                self.assertNotIn(key, dash_settings)
+            self.assertNotIn("superSecret", dash.text)
+            self.assertNotIn(secret_gem, dash.text)
+            self.assertNotIn("secretCookieVal", dash.text)
+
+            # Gemini Assistant context must also never leak secrets
+            ctx = assistant._context(uid)
+            for secret_val in (secret_dl, secret_ul, secret_gem, "secretCookieVal", "superSecret"):
+                self.assertNotIn(secret_val, ctx)
+
+            # Omitting secrets in PUT preserves saved values
+            keep_res = client.put("/api/settings", json={"daily_upload_limit": 8})
+            self.assertEqual(keep_res.status_code, 200)
+            self.assertTrue(keep_res.json()["download_proxy_set"])
+            self.assertTrue(keep_res.json()["upload_proxy_set"])
+
+            # Mocked POST /api/settings/test-proxy uses saved proxy when proxy=""
+            with mock.patch("app.google_api.test_proxy", return_value={"ok": True, "ip": "203.0.113.42"}) as m_tp:
+                tp_res = client.post("/api/settings/test-proxy", json={"kind": "download", "proxy": ""})
+                self.assertEqual(tp_res.status_code, 200)
+                self.assertEqual(tp_res.json(), {"ok": True, "ip": "203.0.113.42"})
+                m_tp.assert_called_once_with(secret_dl)
+
+                tp_ul = client.post("/api/settings/test-proxy", json={"kind": "upload", "proxy": ""})
+                self.assertEqual(tp_ul.status_code, 200)
+                self.assertEqual(m_tp.call_args_list[-1].args[0], secret_ul)
+
+            # Invalid proxy scheme returns HTTP 400
+            bad_tp = client.post("/api/settings/test-proxy", json={"kind": "download", "proxy": "ftp://invalid:21"})
+            self.assertEqual(bad_tp.status_code, 400)
+
+            # Credential redaction helper never exposes user:pass@
+            sanitized = google_api._sanitize_proxy_err("ConnectError to http://alice:topsecret@1.2.3.4:8080 failed")
+            self.assertNotIn("topsecret", sanitized)
+            self.assertIn("://***@", sanitized)
+
+            # Upload proxy wiring in google_api.upload_video (mocked httpx.Client, no external network)
+            captured_kwargs: dict = {}
+
+            class _FakeResp:
+                def __init__(self, status_code: int, headers: dict | None = None, payload: dict | None = None):
+                    self.status_code = status_code
+                    self.headers = headers or {}
+                    self._payload = payload or {}
+                    self.text = json.dumps(self._payload)
+                    self.content = self.text.encode("utf-8")
+
+                def json(self) -> dict:
+                    return self._payload
+
+            class _FakeClient:
+                def __init__(self, **kwargs):
+                    captured_kwargs.update(kwargs)
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def post(self, *args, **kwargs):
+                    return _FakeResp(200, headers={"Location": "https://upload.example/session1"})
+
+                def put(self, *args, **kwargs):
+                    return _FakeResp(200, payload={"id": "ytUploadedId42"})
+
+            with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as tf:
+                tf.write(b"fake-mp4-bytes")
+                tmp_mp4 = tf.name
+            try:
+                with mock.patch("app.google_api._headers", return_value={"Authorization": "Bearer test"}), \
+                     mock.patch("app.google_api.httpx.Client", _FakeClient):
+                    yt_id = google_api.upload_video(uid, tmp_mp4, "Test Short", "Desc", ["nepal"], None)
+                self.assertEqual(yt_id, "ytUploadedId42")
+                self.assertEqual(captured_kwargs.get("proxy"), secret_ul)
+            finally:
+                os.unlink(tmp_mp4)
+
+            # Clearing a proxy with "__clear__" unsets it
+            clr = client.put("/api/settings", json={"download_proxy": "__clear__", "upload_proxy": "__clear__"})
+            self.assertEqual(clr.status_code, 200)
+            self.assertFalse(clr.json()["download_proxy_set"])
+            self.assertFalse(clr.json()["upload_proxy_set"])
+
+            # POST /api/drive/sync returns 400 cleanly when Drive is not connected
+            no_drive = client.post("/api/drive/sync")
+            self.assertEqual(no_drive.status_code, 400)
+        finally:
+            app.dependency_overrides.pop(current_user, None)
+
+    def test_nepal_peak_scheduler_sustains_8_uploads_in_24_hours(self) -> None:
+        uid = "test_user_nepal_8_day"
+        self._ensure_user(uid, "nepal8@example.com")
+        db.save_settings(
+            uid,
+            {
+                "region": "NP",
+                "timezone": "Asia/Kathmandu",
+                "audience_timezone": "Asia/Kathmandu",
+                "daily_upload_limit": 8,
+                "min_gap_hours": 2,
+            },
+        )
+        self.assertEqual(str(peak.audience_tz(db.get_settings(uid))), "Asia/Kathmandu")
+        start_now = datetime.now(timezone.utc)
+        scheduled: list[datetime] = []
+        for i in range(8):
+            slot = peak.next_slot(uid)
+            self.assertEqual(slot.tzinfo, timezone.utc)
+            scheduled.append(slot)
+            db.execute(
+                "INSERT INTO clips(user_id, title, status, publish_at, created_at) VALUES(?,?,?,?,?)",
+                (uid, f"Nepal Short #{i + 1}", "scheduled", slot.strftime("%Y-%m-%dT%H:%M:%S.000Z"), time.time()),
+            )
+
+        scheduled_utc = sorted(s.astimezone(timezone.utc) for s in scheduled)
+        # All 8 uploads land within ~24h (never pushed days out)
+        total_span_hours = (scheduled_utc[-1] - scheduled_utc[0]).total_seconds() / 3600.0
+        hours_from_now = (scheduled_utc[-1] - start_now).total_seconds() / 3600.0
+        self.assertLessEqual(total_span_hours, 24.0, f"8 slots spanned {total_span_hours:.2f}h (> 24h)")
+        self.assertLessEqual(hours_from_now, 24.5, f"8th slot pushed to +{hours_from_now:.2f}h from now")
+
+        # Every consecutive pair respects >= 2.0h gap (no overlapping slots)
+        for a, b in zip(scheduled_utc, scheduled_utc[1:]):
+            gap_hours = (b - a).total_seconds() / 3600.0
+            self.assertGreaterEqual(gap_hours, 2.0, f"Overlap/short gap detected: {gap_hours:.2f}h between {a} and {b}")
+
+        # Verify YouTube quota error detector catches quotaExceeded cleanly
+        self.assertTrue(scheduler._is_quota_error("Google API 403: quotaExceeded - The request cannot be completed"))
+        self.assertTrue(scheduler._is_quota_error("uploadLimitExceeded: user has exceeded the number of videos"))
+        self.assertFalse(scheduler._is_quota_error("Temporary network timeout"))
 
 
 if __name__ == "__main__":

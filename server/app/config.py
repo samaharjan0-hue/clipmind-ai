@@ -53,6 +53,8 @@ CORS_ORIGINS = [
     if o.strip()
 ]
 DELETE_SOURCES = _bool("DELETE_SOURCES", True)
+DOWNLOAD_PROXY = os.getenv("DOWNLOAD_PROXY", "").strip()
+UPLOAD_PROXY = os.getenv("UPLOAD_PROXY", "").strip()
 
 _data = Path(os.getenv("DATA_DIR", "./data"))
 DATA_DIR = (_data if _data.is_absolute() else SERVER_DIR / _data).resolve()
@@ -93,10 +95,10 @@ DEFAULT_SETTINGS: dict = {
     "min_views": 10000,
     "min_source_minutes": 2,
     "max_source_minutes": 90,
-    "daily_videos": 2,
+    "daily_videos": 3,
     "clips_per_video": 3,
-    "daily_upload_limit": 3,
-    "min_gap_hours": 3,
+    "daily_upload_limit": 8,
+    "min_gap_hours": 2,
     "clip_min_seconds": 20,
     "clip_max_seconds": 58,
     "format": "short",
@@ -108,4 +110,6 @@ DEFAULT_SETTINGS: dict = {
     "credit_original": True,
     "gemini_api_key": "",
     "youtube_cookies": "",
+    "download_proxy": "",
+    "upload_proxy": "",
 }

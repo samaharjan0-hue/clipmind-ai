@@ -8,6 +8,7 @@ import LoginPage from "./pages/LoginPage";
 import DashboardPage from "./pages/DashboardPage";
 import TrendingPage from "./pages/TrendingPage";
 import ClipsPage from "./pages/ClipsPage";
+import HistoryPage from "./pages/HistoryPage";
 import SchedulePage from "./pages/SchedulePage";
 import BrainPage from "./pages/BrainPage";
 import AssistantPage from "./pages/AssistantPage";
@@ -96,6 +97,7 @@ export default function App() {
         <Route index element={<DashboardPage />} />
         <Route path="trending" element={<TrendingPage />} />
         <Route path="clips" element={<ClipsPage />} />
+        <Route path="history" element={<HistoryPage />} />
         <Route path="schedule" element={<SchedulePage />} />
         <Route path="brain" element={<BrainPage />} />
         <Route path="assistant" element={<AssistantPage />} />

@@ -154,7 +154,7 @@ def extract_video_id(url: str) -> str | None:
     return url if re.fullmatch(r"[\w-]{11}", url) else None
 
 
-def _yt_base_opts(cookies_text: str | None, workdir: Path) -> dict:
+def _yt_base_opts(cookies_text: str | None, workdir: Path, proxy: str | None = None) -> dict:
     opts: dict = {
         "noplaylist": True,
         "quiet": True,
@@ -163,6 +163,9 @@ def _yt_base_opts(cookies_text: str | None, workdir: Path) -> dict:
         "js_runtimes": {"node": {"path": None}, "deno": {"path": None}},
         "remote_components": ["ejs:github"],
     }
+    resolved_proxy = (proxy or os.getenv("DOWNLOAD_PROXY", "")).strip()
+    if resolved_proxy:
+        opts["proxy"] = resolved_proxy
     raw_cookies = (cookies_text or "").strip()
     if not raw_cookies:
         b64 = os.getenv("YOUTUBE_COOKIES_B64", "").strip()
@@ -192,6 +195,7 @@ def download(
     workdir: Path,
     on_progress: Callable[[float], None] | None = None,
     cookies_text: str | None = None,
+    proxy: str | None = None,
 ) -> tuple[Path, dict]:
     from yt_dlp import YoutubeDL
 
@@ -201,7 +205,7 @@ def download(
             if total:
                 on_progress(min(d.get("downloaded_bytes", 0) / total, 1.0))
 
-    base = _yt_base_opts(cookies_text, workdir)
+    base = _yt_base_opts(cookies_text, workdir, proxy=proxy)
     # Try resilient YouTube clients when running from cloud datacenter IPs
     client_attempts: list[list[str] | None] = (
         [None, ["web_safari"], ["tv_embedded"], ["mweb"], ["web"]]
@@ -247,7 +251,7 @@ def download(
         msg = str(last_err or "Download failed")
         if "Sign in to confirm" in msg or "429" in msg:
             raise RuntimeError(
-                "YouTube blocked this cloud server IP (bot check). Add YouTube cookies in Settings "
+                "YouTube blocked this cloud server IP (bot check). Add YouTube cookies or a Download Proxy IP in Settings, "
                 "or run ClipMind locally with start-local.bat."
             )
         raise RuntimeError(msg)
@@ -265,14 +269,20 @@ def download(
 Word = dict  # {"w": str, "s": float, "e": float}
 
 
-def youtube_captions(url: str, workdir: Path, lang: str, cookies_text: str | None = None) -> list[Word] | None:
+def youtube_captions(
+    url: str,
+    workdir: Path,
+    lang: str,
+    cookies_text: str | None = None,
+    proxy: str | None = None,
+) -> list[Word] | None:
     """Word-level timings from YouTube captions (fast, free)."""
     from yt_dlp import YoutubeDL
 
     base = (lang or "en").split("-")[0].lower()
     langs = ["orig", "en", ".*"] if base == "auto" else [f"{base}-orig", base, f"{base}.*"]
     opts = {
-        **_yt_base_opts(cookies_text, workdir),
+        **_yt_base_opts(cookies_text, workdir, proxy=proxy),
         "skip_download": True,
         "writesubtitles": True,
         "writeautomaticsub": True,

@@ -2,20 +2,25 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertCircle,
   CheckCircle2,
+  Cloud,
+  CloudUpload,
   Download,
   Globe,
   HardDrive,
   KeyRound,
   Link2,
   Loader2,
+  Network,
   RefreshCw,
   Save,
   Settings as SettingsIcon,
   Smartphone,
   Tv,
+  Wifi,
 } from "lucide-react";
-import { api, apiUrl, Settings, UserProfile, WorldMeta } from "../api";
+import { api, apiUrl, DriveSyncResult, ProxyTestResult, Settings, UserProfile, WorldMeta } from "../api";
 import { usePwaInstall } from "../pwa";
 
 const FALLBACK_REGIONS = [
@@ -42,6 +47,14 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
   const [keywordsText, setKeywordsText] = useState("");
   const [apiKeyInput, setApiKeyInput] = useState("");
   const [cookiesInput, setCookiesInput] = useState("");
+  const [downloadProxyInput, setDownloadProxyInput] = useState("");
+  const [uploadProxyInput, setUploadProxyInput] = useState("");
+  const [testingProxy, setTestingProxy] = useState<"download" | "upload" | null>(null);
+  const [proxyResult, setProxyResult] = useState<{
+    download?: { ok: boolean; text: string };
+    upload?: { ok: boolean; text: string };
+  }>({});
+  const [driveSyncMsg, setDriveSyncMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [savedMsg, setSavedMsg] = useState(() =>
     params.get("drive") === "connected"
       ? "Gmail Google Drive connected! Clips can now back up to your Drive storage."
@@ -78,6 +91,8 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
       setForm(updated);
       setApiKeyInput("");
       setCookiesInput("");
+      setDownloadProxyInput("");
+      setUploadProxyInput("");
       qc.setQueryData(["settings"], updated);
       qc.invalidateQueries({ queryKey: ["dashboard"] });
       setSavedMsg("Settings saved successfully!");
@@ -85,6 +100,55 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
     },
     onError: (e: Error) => setSavedMsg(`Error: ${e.message}`),
   });
+
+  const driveSyncMut = useMutation({
+    mutationFn: () => api<DriveSyncResult>("/api/drive/sync", { method: "POST" }),
+    onSuccess: (res) => {
+      setDriveSyncMsg({
+        ok: true,
+        text: res.message || "History, settings, AI Brain & peak-time stats synced to Google Drive!",
+      });
+      qc.invalidateQueries({ queryKey: ["history"] });
+      qc.invalidateQueries({ queryKey: ["settings"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (e: Error) => {
+      setDriveSyncMsg({ ok: false, text: e.message });
+    },
+  });
+
+  async function handleTestProxy(kind: "download" | "upload") {
+    const raw = (kind === "download" ? downloadProxyInput : uploadProxyInput).trim();
+    setTestingProxy(kind);
+    setProxyResult((prev) => ({ ...prev, [kind]: undefined }));
+    try {
+      const res = await api<ProxyTestResult>("/api/settings/test-proxy", {
+        method: "POST",
+        body: JSON.stringify({ kind, proxy: raw }),
+      });
+      setProxyResult((prev) => ({
+        ...prev,
+        [kind]: {
+          ok: true,
+          text: res.ip ? `Proxy reachable — Exit IP: ${res.ip}` : "Proxy reachable!",
+        },
+      }));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "Proxy test failed";
+      setProxyResult((prev) => ({
+        ...prev,
+        [kind]: { ok: false, text: msg },
+      }));
+    } finally {
+      setTestingProxy(null);
+    }
+  }
+
+  function handleClearProxy(kind: "download" | "upload") {
+    const key = kind === "download" ? "download_proxy" : "upload_proxy";
+    saveMut.mutate({ [key]: "__clear__" });
+    setProxyResult((prev) => ({ ...prev, [kind]: undefined }));
+  }
 
   const refreshChannelMut = useMutation({
     mutationFn: () => api("/api/channel/refresh", { method: "POST" }),
@@ -121,6 +185,10 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
     else delete payload.gemini_api_key;
     if (cookiesInput.trim()) payload.youtube_cookies = cookiesInput.trim();
     else delete payload.youtube_cookies;
+    if (downloadProxyInput.trim()) payload.download_proxy = downloadProxyInput.trim();
+    else delete payload.download_proxy;
+    if (uploadProxyInput.trim()) payload.upload_proxy = uploadProxyInput.trim();
+    else delete payload.upload_proxy;
     saveMut.mutate(payload);
   }
 
@@ -242,14 +310,53 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
                 )}
               </div>
               <div className="text-ink-400">
-                Stores rendered MP4s in a dedicated &ldquo;ClipMind AI Clips&rdquo; folder inside your Google Drive.
+                Stores rendered MP4s and <code className="text-slate-300">clipmind_state.json</code> (Clipped Video
+                History, settings, AI Brain memory &amp; peak stats) in your &ldquo;ClipMind AI Clips&rdquo; Drive folder so
+                24/7 cloud restarts never lose your data.
               </div>
             </div>
-            <a href={apiUrl("/api/auth/connect-drive")} className="btn-ghost text-xs py-1.5 shrink-0">
-              <Link2 className="h-3.5 w-3.5 text-sky-400" />
-              <span>{user.drive_connected ? "Reconnect Drive" : "Connect Google Drive"}</span>
-            </a>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => driveSyncMut.mutate()}
+                disabled={driveSyncMut.isPending || !user.drive_connected}
+                title={
+                  user.drive_connected
+                    ? "Sync clipped video history and settings to Google Drive now"
+                    : "Connect Google Drive first"
+                }
+                className="btn-ghost text-xs py-1.5"
+              >
+                {driveSyncMut.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5 text-emerald-400" />
+                )}
+                <span>Sync History &amp; Settings to Google Drive Now</span>
+              </button>
+              <a href={apiUrl("/api/auth/connect-drive")} className="btn-ghost text-xs py-1.5">
+                <Link2 className="h-3.5 w-3.5 text-sky-400" />
+                <span>{user.drive_connected ? "Reconnect Drive" : "Connect Google Drive"}</span>
+              </a>
+            </div>
           </div>
+
+          {driveSyncMsg && (
+            <div
+              className={`rounded-lg px-3 py-2 text-xs flex items-center gap-2 ${
+                driveSyncMsg.ok
+                  ? "bg-emerald-500/15 border border-emerald-400/25 text-emerald-200"
+                  : "bg-red-500/15 border border-red-400/25 text-red-200"
+              }`}
+            >
+              {driveSyncMsg.ok ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span>{driveSyncMsg.text}</span>
+            </div>
+          )}
 
           <label className="flex items-start gap-3 pt-2 border-t border-white/5 cursor-pointer">
             <input
@@ -262,6 +369,168 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
               Automatically back up every new clip to my Gmail Google Drive storage
             </span>
           </label>
+        </div>
+      </div>
+
+      {/* Download & Upload Network / Proxy IP (Optional) */}
+      <div className="card space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 font-semibold text-sm">
+            <Network className="h-4 w-4 text-sky-400" />
+            <span>Download &amp; Upload Network / Proxy IP (Optional)</span>
+          </div>
+          <span className="text-[11px] text-ink-400">Supports HTTP, HTTPS &amp; SOCKS5</span>
+        </div>
+        <p className="text-xs text-ink-400 leading-relaxed">
+          Route source video downloads and YouTube uploads through separate user-provided proxy IPs (for example,
+          different residential or VPS proxies). Credentials are stored masked on the server and never returned in API
+          reads.
+        </p>
+
+        <div className="grid sm:grid-cols-2 gap-4">
+          {/* Download Proxy */}
+          <div className="space-y-2 rounded-xl bg-white/[0.03] border border-white/5 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="download_proxy" className="label mb-0">
+                Download Proxy URL
+              </label>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                  form.download_proxy_set
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-white/10 text-ink-400"
+                }`}
+              >
+                {form.download_proxy_set ? "Saved" : "Not set"}
+              </span>
+            </div>
+            <input
+              id="download_proxy"
+              name="download_proxy"
+              type="password"
+              className="input font-mono text-xs"
+              placeholder={
+                form.download_proxy_set
+                  ? "•••••••••••••••• (paste new proxy to replace)"
+                  : "http://user:pass@host:port or socks5://host:port"
+              }
+              value={downloadProxyInput}
+              onChange={(e) => setDownloadProxyInput(e.target.value)}
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleTestProxy("download")}
+                disabled={testingProxy !== null || (!downloadProxyInput.trim() && !form.download_proxy_set)}
+                className="btn-ghost text-xs py-1.5 px-3"
+              >
+                {testingProxy === "download" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+                ) : (
+                  <Wifi className="h-3.5 w-3.5 text-sky-400" />
+                )}
+                <span>Test IP</span>
+              </button>
+              {form.download_proxy_set && (
+                <button
+                  type="button"
+                  onClick={() => handleClearProxy("download")}
+                  disabled={saveMut.isPending}
+                  className="text-xs text-ink-400 hover:text-red-300 px-2 py-1 transition cursor-pointer"
+                >
+                  Clear saved
+                </button>
+              )}
+            </div>
+            {proxyResult.download && (
+              <div
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                  proxyResult.download.ok
+                    ? "bg-emerald-500/15 border border-emerald-400/25 text-emerald-200"
+                    : "bg-red-500/15 border border-red-400/25 text-red-200"
+                }`}
+              >
+                {proxyResult.download.ok ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="break-all">{proxyResult.download.text}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Upload Proxy */}
+          <div className="space-y-2 rounded-xl bg-white/[0.03] border border-white/5 p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="upload_proxy" className="label mb-0">
+                Upload Proxy URL
+              </label>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                  form.upload_proxy_set
+                    ? "bg-emerald-500/20 text-emerald-300"
+                    : "bg-white/10 text-ink-400"
+                }`}
+              >
+                {form.upload_proxy_set ? "Saved" : "Not set"}
+              </span>
+            </div>
+            <input
+              id="upload_proxy"
+              name="upload_proxy"
+              type="password"
+              className="input font-mono text-xs"
+              placeholder={
+                form.upload_proxy_set
+                  ? "•••••••••••••••• (paste new proxy to replace)"
+                  : "http://user:pass@host:port or socks5://host:port"
+              }
+              value={uploadProxyInput}
+              onChange={(e) => setUploadProxyInput(e.target.value)}
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleTestProxy("upload")}
+                disabled={testingProxy !== null || (!uploadProxyInput.trim() && !form.upload_proxy_set)}
+                className="btn-ghost text-xs py-1.5 px-3"
+              >
+                {testingProxy === "upload" ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-violet-400" />
+                ) : (
+                  <Wifi className="h-3.5 w-3.5 text-violet-400" />
+                )}
+                <span>Test IP</span>
+              </button>
+              {form.upload_proxy_set && (
+                <button
+                  type="button"
+                  onClick={() => handleClearProxy("upload")}
+                  disabled={saveMut.isPending}
+                  className="text-xs text-ink-400 hover:text-red-300 px-2 py-1 transition cursor-pointer"
+                >
+                  Clear saved
+                </button>
+              )}
+            </div>
+            {proxyResult.upload && (
+              <div
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] flex items-center gap-1.5 ${
+                  proxyResult.upload.ok
+                    ? "bg-emerald-500/15 border border-emerald-400/25 text-emerald-200"
+                    : "bg-red-500/15 border border-red-400/25 text-red-200"
+                }`}
+              >
+                {proxyResult.upload.ok ? (
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span className="break-all">{proxyResult.upload.text}</span>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
@@ -425,7 +694,7 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
             <input
               type="number"
               min={1}
-              max={10}
+              max={12}
               className="input"
               value={form.daily_videos}
               onChange={(e) => set("daily_videos", Number(e.target.value))}
@@ -447,7 +716,7 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
             <input
               type="number"
               min={1}
-              max={10}
+              max={12}
               className="input"
               value={form.daily_upload_limit}
               onChange={(e) => set("daily_upload_limit", Number(e.target.value))}
@@ -507,6 +776,55 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
               value={form.discovery_interval_hours}
               onChange={(e) => set("discovery_interval_hours", Number(e.target.value))}
             />
+          </div>
+        </div>
+        <div className="rounded-xl bg-violet-500/10 border border-violet-400/20 px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
+          <strong className="text-violet-300">5–10 Uploads / 24h &amp; YouTube API Quota:</strong> Recommended target
+          is <strong className="text-white">5–10 posts/day</strong> (e.g. 3 Auto Videos/Day × 3 Clips/Video, Max Posts
+          8, Gap 1–2h). YouTube&apos;s default free Data API quota is{" "}
+          <strong className="text-white">10,000 units/day</strong> (~1,600 units per upload = ~6 uploads/day by
+          default). Request a free quota increase in Google Cloud Console to sustain 8–12 uploads/day.
+        </div>
+      </div>
+
+      {/* 24/7 Cloud Hosting (PC Off) & Monetization Tips */}
+      <div className="card space-y-3">
+        <div className="flex items-center gap-2 font-semibold text-sm">
+          <Cloud className="h-4 w-4 text-emerald-400" />
+          <span>24/7 PC-Off Cloud Mode &amp; YouTube Monetization Guide</span>
+        </div>
+        <div className="grid sm:grid-cols-3 gap-3 text-xs text-ink-400 leading-relaxed">
+          <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3 space-y-1">
+            <div className="font-semibold text-white">1. Run 24/7 With PC Off</div>
+            <p>
+              Temporary <code className="text-slate-300">trycloudflare.com</code> links stop when your PC shuts down.
+              Use your permanent cloud URL{" "}
+              <a
+                href="https://clipmind-ai-91u9.onrender.com"
+                target="_blank"
+                rel="noreferrer"
+                className="text-sky-400 hover:underline break-all"
+              >
+                clipmind-ai-91u9.onrender.com
+              </a>{" "}
+              and add a free UptimeRobot monitor pinging <code className="text-slate-300">/api/health</code> every 10
+              minutes.
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3 space-y-1">
+            <div className="font-semibold text-white">2. Cloud State Backup</div>
+            <p>
+              Connect Gmail Google Drive above so your Clipped Video History, settings, AI Brain memory, and Nepal peak
+              stats automatically restore after any cloud server restart — ensuring no video is ever clipped twice.
+            </p>
+          </div>
+          <div className="rounded-xl bg-white/[0.03] border border-white/5 p-3 space-y-1">
+            <div className="font-semibold text-white">3. Monetization (YPP)</div>
+            <p>
+              Keep <strong className="text-slate-200">Creative Commons Only</strong> and{" "}
+              <strong className="text-slate-200">Credit Original Creator</strong> enabled, and focus on transformative
+              hooks, clear captions, and commentary so your Shorts qualify under YouTube&apos;s reused-content policy.
+            </p>
           </div>
         </div>
       </div>

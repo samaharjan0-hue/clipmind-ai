@@ -159,6 +159,12 @@ def callback(request: Request, code: str = "", state: str = "", error: str = "")
             tokens = auth.exchange_code(code, redir)
             auth.save_drive_tokens(uid, tokens)
             db.save_settings(uid, {"drive_backup": True})
+            try:
+                res = google_api.restore_state_from_drive(uid)
+                if not res.get("restored"):
+                    google_api.sync_state_to_drive(uid)
+            except Exception as sync_err:
+                log.warning("drive state restore/sync on connect failed: %s", sync_err)
         except Exception as e:
             log.error("drive connect failed: %s", e)
             return RedirectResponse("/settings?drive_error=drive_failed")
@@ -236,17 +242,16 @@ TZ_ALIASES = {
 @app.get("/api/settings")
 def get_settings(uid: str = Depends(current_user)):
     s = db.get_settings(uid)
-    s["gemini_api_key_set"] = bool(s.get("gemini_api_key"))
-    s["gemini_api_key"] = ""
-    s["youtube_cookies_set"] = bool(s.get("youtube_cookies"))
-    s["youtube_cookies"] = ""
+    for secret_key in db.SECRET_SETTING_KEYS:
+        s[f"{secret_key}_set"] = bool(s.get(secret_key))
+        s[secret_key] = ""
     return s
 
 
 @app.put("/api/settings")
 def put_settings(body: dict, uid: str = Depends(current_user)):
     data = {k: v for k, v in body.items() if k in DEFAULT_SETTINGS}
-    for secret_key in ("gemini_api_key", "youtube_cookies"):
+    for secret_key in db.SECRET_SETTING_KEYS:
         val = data.pop(secret_key, "")
         if val == "__clear__":
             data[secret_key] = ""
@@ -259,10 +264,68 @@ def put_settings(body: dict, uid: str = Depends(current_user)):
               "min_views", "min_source_minutes", "max_source_minutes", "learning_hour"):
         if k in data:
             data[k] = int(data[k])
+    if "min_gap_hours" in data:
+        gap_val = max(1.0, min(24.0, float(data["min_gap_hours"])))
+        data["min_gap_hours"] = int(gap_val) if gap_val.is_integer() else round(gap_val, 1)
     s = db.save_settings(uid, data)
     if s["clip_min_seconds"] >= s["clip_max_seconds"]:
         db.save_settings(uid, {"clip_min_seconds": max(5, s["clip_max_seconds"] - 10)})
+    _bg(google_api.sync_state_to_drive, uid)
     return get_settings(uid)
+
+
+class TestProxyIn(BaseModel):
+    kind: str = "download"
+    proxy: str = ""
+
+
+@app.post("/api/settings/test-proxy")
+def test_proxy(body: TestProxyIn, uid: str = Depends(current_user)):
+    kind = (body.kind or "download").strip().lower()
+    if kind not in ("download", "upload"):
+        raise HTTPException(400, "Proxy kind must be 'download' or 'upload'.")
+    proxy_url = (body.proxy or "").strip()
+    if not proxy_url:
+        s = db.get_settings(uid)
+        proxy_url = (s.get(f"{kind}_proxy") or "").strip()
+    if not proxy_url:
+        raise HTTPException(400, f"No {kind} proxy URL provided or saved yet.")
+    try:
+        return google_api.test_proxy(proxy_url)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/drive/sync")
+def drive_sync(uid: str = Depends(current_user)):
+    u = db.one("SELECT drive_refresh_token, drive_access_token FROM users WHERE id=?", (uid,))
+    if not u or not (u.get("drive_refresh_token") or u.get("drive_access_token")):
+        raise HTTPException(400, "Google Drive is not connected yet. Open Settings and connect Google Drive first.")
+    try:
+        restored = google_api.restore_state_from_drive(uid, merge_only=True)
+        synced = google_api.sync_state_to_drive(uid)
+    except Exception as e:
+        raise HTTPException(400, f"Google Drive sync failed: {e}")
+    hist_count = synced.get("history_count", 0)
+    if restored.get("restored") and restored.get("restored_history", 0) > 0:
+        msg = f"Merged cloud backup & synced {hist_count} clipped videos and settings to Google Drive."
+    else:
+        msg = f"Synced {hist_count} clipped videos and settings to Google Drive."
+    db.log_activity(uid, "account", msg)
+    return {"ok": True, "message": msg, "restored": restored, "synced": synced}
+
+
+# ================================================================== history
+@app.get("/api/history")
+def clipped_history(uid: str = Depends(current_user)):
+    return db.list_clipped_history(uid)
+
+
+@app.delete("/api/history/{video_id}")
+def delete_clipped_history(video_id: str, uid: str = Depends(current_user)):
+    db.delete_clipped_history(uid, video_id)
+    _bg(google_api.sync_state_to_drive, uid)
+    return {"ok": True}
 
 
 # ================================================================= dashboard
@@ -288,7 +351,7 @@ def dashboard(uid: str = Depends(current_user)):
         "activity": db.query("SELECT * FROM activity WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,)),
         "brain": {"summary": mem.get("summary"), "day": mem.get("day", 0), "learned_at": mem.get("learned_at"),
                   "trending_topics": (mem.get("trending_topics") or [])[:8]},
-        "settings": {k: v for k, v in db.get_settings(uid).items() if k not in ("gemini_api_key", "youtube_cookies")},
+        "settings": {k: v for k, v in db.get_settings(uid).items() if k not in db.SECRET_SETTING_KEYS},
     }
 
 

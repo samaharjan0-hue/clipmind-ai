@@ -102,3 +102,58 @@ Your website stays live anywhere on Earth even when your PC is turned off:
 ### Option B — Instant Worldwide Link From Your PC (No Cloud Account Needed)
 Double-click **`share-worldwide.bat`** (or run `powershell -ExecutionPolicy Bypass -File .\share-worldwide.ps1`).
 It starts ClipMind AI and opens a free **Cloudflare Quick Tunnel** (`https://....trycloudflare.com`) reachable from any phone or computer worldwide. Add `https://<that-domain>/api/auth/callback` to your Google OAuth Authorized Redirect URIs to sign in from anywhere.
+
+---
+
+## 5. Running 24/7 Even When Your PC Is Shut Down (5–10 Uploads/Day & Monetization)
+
+### Why the `trycloudflare.com` Link Stopped Working When Your PC Was Off
+`share-worldwide.bat` creates a temporary Cloudflare tunnel straight to your home PC. As soon as your PC sleeps, restarts, or shuts down, that tunnel dies and the `trycloudflare.com` link stops working.
+
+To keep ClipMind AI discovering, clipping, and uploading **24/7 even when your PC is completely shut down**, use your permanent cloud deployment instead:
+
+### Step 1 — Use the Permanent 24/7 Render Cloud URL + UptimeRobot Keep-Alive
+1. Open your permanent cloud URL from any phone or computer:
+   - **`https://clipmind-ai-91u9.onrender.com`**
+2. Make sure `https://clipmind-ai-91u9.onrender.com/api/auth/callback` is added under **Authorized redirect URIs** in your Google Cloud OAuth Client, then sign in with your Gmail account.
+3. Render's Free Tier puts idle services to sleep after ~15 minutes of inactivity (which pauses background autopilot ticks). Prevent sleeping for free with **[UptimeRobot](https://uptimerobot.com)**:
+   - Create a free UptimeRobot account → **Add New Monitor** → **HTTP(s)**.
+   - **URL**: `https://clipmind-ai-91u9.onrender.com/api/health`
+   - **Monitoring Interval**: **10 minutes** (or 5 minutes).
+   - That lightweight health ping keeps your cloud studio awake 24/7 with your PC turned off.
+
+### Step 2 — Connect Gmail Google Drive Sync (Survive Cloud Restarts)
+Render's Free Tier uses an ephemeral disk that resets whenever the service restarts or redeploys.
+- Go to **Settings → Gmail Google Drive Storage** and click **Connect Google Drive**.
+- ClipMind AI automatically stores rendered clips and a compact state backup (`clipmind_state.json`) inside your Drive's **`ClipMind AI Clips`** folder — preserving your **Clipped Video History**, **Settings**, **AI Brain memory**, and **Peak-Time heatmap stats**.
+- You can also click **Sync History & Settings to Google Drive Now** anytime, and view every video ever clipped under your Gmail on the **History** (`/history`) page (with duplicate protection so no video is clipped twice unless you click **Allow Re-clip**).
+
+### Step 3 — Optional Separate Download & Upload Proxy IPs
+If you want source video downloads (`yt-dlp`) and YouTube API uploads to use separate user-provided network IPs (for example, a residential or VPS proxy):
+1. Open **Settings → Download & Upload Network / Proxy IP (Optional)**.
+2. Enter your own `Download Proxy URL` and/or `Upload Proxy URL` (`http://user:pass@host:port`, `https://...`, or `socks5://host:port`).
+3. Click **Test IP** next to each field to verify connectivity and inspect the exit IP before clicking **Save Settings**.
+4. Proxy URLs are stored masked on the server and never returned in API reads.
+
+### Step 4 — Sustaining 5–10 Uploads per 24 Hours (Nepal Peak Hours & YouTube Quota Math)
+Recommended settings for **5–10 Shorts per 24 hours** targeted at Nepal (`Asia/Kathmandu`):
+- **Peak-Time Audience Timezone**: `Asia/Kathmandu` (Nepal prime windows: morning **7–9 AM**, lunch **12–2 PM**, evening **6–10 PM NPT**).
+- **Auto Videos / Day**: `3` · **Clips / Video**: `3` · **Max Posts / Day**: `8` (configurable `1–12`) · **Gap Between Posts (h)**: `1`–`2`.
+- **Mode**: **Auto AI** + **Auto-Post to YouTube at Peak Time** enabled.
+
+**Important YouTube Data API v3 Quota Math:**
+- Every new Google Cloud project starts with **10,000 API quota units/day** (free).
+- Each YouTube video upload (`videos.insert`) costs **1,600 units**.
+- `10,000 ÷ 1,600 = 6 uploads/day` on the default quota (plus a few hundred units for discovery/analytics).
+- If the daily quota is reached, ClipMind AI pauses uploads cleanly and resumes automatically after quota resets at midnight Pacific Time (PT).
+- **To consistently upload 8–10+ videos/day**: Go to **Google Cloud Console → APIs & Services → YouTube Data API v3 → Quotas & System Limits** and submit the free **YouTube API Services Audit / Quota Extension** request (requesting e.g. 25,000–50,000 units/day).
+
+### Step 5 — YouTube Partner Program (YPP) Monetization Best Practices
+Automated clipping alone does **not** guarantee monetization — YouTube rejects channels that simply re-upload unedited clips under its **Reused Content** policy. To actually earn money via YPP (Shorts ad revenue sharing, Watch Page ads, sponsorships):
+1. **Stay Transformative**: Add genuine creative value — strong hooks, dynamic styled captions, tight narrative cuts, color grading, commentary/context, or curated thematic compilations (avoid dumping raw uncut segments).
+2. **Use Safe Sources**: Keep **Creative Commons Only (Safer)** and **Credit Original Creator** enabled in Settings, or obtain written permission / clip podcasts & creators who explicitly welcome clip channels.
+3. **Avoid Copyright Strikes & Repetitive Templates**: Vary topics, hooks, titles, and editing styles (ClipMind AI's non-repeating style engine + daily AI Brain help avoid repetitive-content flags).
+4. **Know YPP Eligibility Thresholds**:
+   - **Full Monetization (Ad Revenue Sharing)**: **1,000 subscribers** + either **10M valid public Shorts views (last 90 days)** or **4,000 public watch hours (last 12 months)**.
+   - **Early Fan Funding Tier**: **500 subscribers** + **3 valid public uploads in 90 days** + (**3M Shorts views** or **3,000 watch hours**).
+5. **Consistency Wins**: Posting **5–8 high-retention Shorts/day** during Nepal & regional peak windows gives the YouTube Shorts algorithm steady data to test and scale breakout winners.

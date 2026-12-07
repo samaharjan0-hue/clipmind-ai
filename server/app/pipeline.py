@@ -95,11 +95,14 @@ def process_job(job_id: int) -> None:
                     _set(job_id, "downloading", 3 + int(f * 27), f"Downloading source video {int(f * 100)}%")
 
             cookies = (s.get("youtube_cookies") or "").strip() or None
-            source, info = download(url, workdir, prog, cookies_text=cookies)
+            dl_proxy = (s.get("download_proxy") or "").strip() or None
+            source, info = download(url, workdir, prog, cookies_text=cookies, proxy=dl_proxy)
             db.update("jobs", job_id, title=info.get("title"), video_id=info.get("id"))
 
             _set(job_id, "transcribing", 32, "Reading captions")
-            words = youtube_captions(url, workdir, info.get("language") or s["language"], cookies_text=cookies)
+            words = youtube_captions(
+                url, workdir, info.get("language") or s["language"], cookies_text=cookies, proxy=dl_proxy
+            )
 
         if not words:
             _set(job_id, "transcribing", 36, "Transcribing audio with Gemini AI")
@@ -163,7 +166,26 @@ def process_job(job_id: int) -> None:
                     db.update("clips", cid, error=str(e)[:500])
         if job["candidate_id"]:
             db.update("candidates", job["candidate_id"], status="clipped")
-        db.mark_video_clipped(uid, info.get("id") or job.get("video_id"), info.get("title") or job.get("title"))
+        vid = info.get("id") or job.get("video_id")
+        cand_thumb = None
+        cand_channel = None
+        if job.get("candidate_id"):
+            cand = db.one("SELECT thumbnail, channel_title FROM candidates WHERE id=?", (job["candidate_id"],))
+            if cand:
+                cand_thumb = cand.get("thumbnail")
+                cand_channel = cand.get("channel_title")
+        db.mark_video_clipped(
+            uid,
+            vid,
+            title=info.get("title") or job.get("title"),
+            channel_title=info.get("channel") or info.get("uploader") or cand_channel,
+            thumbnail=info.get("thumbnail") or cand_thumb,
+            clip_count=len(made),
+        )
+        try:
+            google_api.sync_state_to_drive(uid)
+        except Exception as e:
+            log.warning("Drive state sync failed: %s", e)
         _set(job_id, "done", 100, f"Created {len(made)} clips")
         db.log_activity(uid, "clips", f"Created {len(made)} clips from \"{info.get('title')}\"")
     except Exception as e:
@@ -229,6 +251,18 @@ def publish_clip(clip_id: int, when: str = "peak") -> dict:
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     db.update("clips", clip_id, youtube_id=yt_id, status="scheduled" if publish_at else "published",
               publish_at=publish_at or now_iso, error=None)
+    if clip.get("video_id"):
+        db.mark_video_clipped(
+            uid,
+            clip["video_id"],
+            title=clip.get("source_title") or clip.get("title"),
+            channel_title=clip.get("source_channel"),
+            youtube_id=yt_id,
+        )
+    try:
+        google_api.sync_state_to_drive(uid)
+    except Exception as e:
+        log.warning("Drive state sync after upload failed: %s", e)
     db.log_activity(uid, "upload", f"Uploaded \"{clip['title']}\" - "
                     + (f"goes live {publish_at}" if publish_at else "live now"))
     return {"youtube_id": yt_id, "publish_at": publish_at}

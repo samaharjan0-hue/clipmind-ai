@@ -43,16 +43,35 @@ def _guard(key: str, fn, *args):
         _busy.discard(key)
 
 
+def _is_quota_error(msg: str) -> bool:
+    low = msg.lower()
+    return (
+        "quotaexceeded" in low
+        or "uploadlimitexceeded" in low
+        or ("quota" in low and ("exceeded" in low or "limit" in low))
+    )
+
+
 def auto_pick_if_needed(user_id: str) -> None:
     s = db.get_settings(user_id)
     if s.get("mode") != "auto":
         return
-    day_start = time.time() - 24 * 3600
-    done = db.one("SELECT COUNT(*) n FROM jobs WHERE user_id=? AND trigger='auto' AND created_at>?",
-                  (user_id, day_start))["n"]
-    pending = db.one("SELECT COUNT(*) n FROM jobs WHERE user_id=? AND status NOT IN ('done','failed')",
-                     (user_id,))["n"]
-    if int(s.get("daily_videos", 2)) - done > 0 and pending == 0:
+    now = time.time()
+    day_start = now - 24 * 3600
+    done_today = db.one(
+        "SELECT COUNT(*) n FROM jobs WHERE user_id=? AND trigger='auto' AND status='done' AND created_at>?",
+        (user_id, day_start),
+    )["n"]
+    recent_fails = db.one(
+        "SELECT COUNT(*) n FROM jobs WHERE user_id=? AND trigger='auto' AND status='failed' AND created_at>?",
+        (user_id, now - 3600),
+    )["n"]
+    pending = db.one(
+        "SELECT COUNT(*) n FROM jobs WHERE user_id=? AND status NOT IN ('done','failed')",
+        (user_id,),
+    )["n"]
+    daily_videos = max(1, min(12, int(s.get("daily_videos", 3))))
+    if done_today < daily_videos and pending == 0 and recent_fails < 3:
         for c in db.query(
             "SELECT * FROM candidates WHERE user_id=? AND status='new' AND score>=35 ORDER BY score DESC LIMIT 10",
             (user_id,),
@@ -109,8 +128,15 @@ def _tick_user(uid: str, channel_id: str | None) -> None:
             run_learning(uid)
         except Exception as e:
             db.log_activity(uid, "learning_failed", f"Daily learning failed: {str(e)[:200]}")
-    # 2) trending discovery
-    if now - _last(uid, "discovery") > float(s.get("discovery_interval_hours", 6)) * 3600:
+    # 2) trending discovery (on interval OR whenever fresh candidates drop below 5)
+    new_candidates = db.one(
+        "SELECT COUNT(*) n FROM candidates WHERE user_id=? AND status='new' AND score>=35",
+        (uid,),
+    )["n"]
+    last_disc = _last(uid, "discovery")
+    disc_interval = max(1.0, float(s.get("discovery_interval_hours", 6))) * 3600
+    needs_refill = new_candidates < 5 and (now - last_disc > 30 * 60)
+    if (now - last_disc > disc_interval) or needs_refill:
         try:
             run_discovery(uid)
         except Exception as e:
@@ -118,14 +144,40 @@ def _tick_user(uid: str, channel_id: str | None) -> None:
             db.log_activity(uid, "discovery", "Discovery attempted")
     # 3) automation mode: AI decides which videos to clip (skipping already-clipped videos)
     auto_pick_if_needed(uid)
-    # 4) auto-post any ready clips at peak time
+    # 4) auto-post ready clips at peak time while respecting daily_upload_limit & YouTube quota
     if s.get("auto_upload") and channel_id:
-        for c in db.query("SELECT id FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL "
-                          "AND error IS NULL ORDER BY viral_score DESC LIMIT 3", (uid,)):
+        if now - _last(uid, "quota_exceeded") < 2 * 3600:
+            return
+        daily_limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
+        day_start = now - 24 * 3600
+        act_uploads = db.one(
+            "SELECT COUNT(*) n FROM activity WHERE user_id=? AND kind='upload' AND created_at>?",
+            (uid, day_start),
+        )["n"]
+        clip_uploads = db.one(
+            "SELECT COUNT(*) n FROM clips WHERE user_id=? AND youtube_id IS NOT NULL AND created_at>?",
+            (uid, day_start),
+        )["n"]
+        remaining = max(0, daily_limit - max(act_uploads, clip_uploads))
+        if remaining <= 0:
+            return
+        for c in db.query(
+            "SELECT id FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL "
+            "AND error IS NULL ORDER BY viral_score DESC LIMIT ?",
+            (uid, min(remaining, 3)),
+        ):
             try:
                 pipeline.publish_clip(c["id"], "peak")
             except Exception as e:
-                db.update("clips", c["id"], error=str(e)[:500])
+                err_str = str(e)
+                if _is_quota_error(err_str):
+                    db.log_activity(
+                        uid,
+                        "quota_exceeded",
+                        "YouTube API daily upload quota reached (quotaExceeded). Pausing auto-uploads until quota resets.",
+                    )
+                    break
+                db.update("clips", c["id"], error=err_str[:500])
 
 
 def refresh_stats() -> None:
@@ -163,7 +215,7 @@ def start() -> None:
     )
     threading.Thread(target=_worker, name="clip-worker", daemon=True).start()
     _sched = BackgroundScheduler(timezone="UTC")
-    _sched.add_job(autopilot_tick, "interval", minutes=15, next_run_time=datetime.now(timezone.utc) + timedelta(seconds=40),
+    _sched.add_job(autopilot_tick, "interval", minutes=10, next_run_time=datetime.now(timezone.utc) + timedelta(seconds=40),
                    max_instances=1, coalesce=True)
     _sched.add_job(refresh_stats, "interval", hours=1, max_instances=1, coalesce=True)
     _sched.start()

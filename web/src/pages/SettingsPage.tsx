@@ -848,6 +848,43 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
           </button>
         )}
       </div>
+
+      {/* Sticky Bottom Save Bar */}
+      <div className="sticky bottom-16 lg:bottom-4 z-20 rounded-2xl border border-violet-400/25 bg-ink-950/90 backdrop-blur-md px-4 py-3 shadow-2xl shadow-black/50 flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 flex-1 text-xs">
+          {savedMsg ? (
+            <span
+              className={`inline-flex items-center gap-1.5 font-medium ${
+                savedMsg.startsWith("Error:") || savedMsg.includes("failed")
+                  ? "text-red-300"
+                  : "text-emerald-300"
+              }`}
+            >
+              {savedMsg.startsWith("Error:") || savedMsg.includes("failed") ? (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              )}
+              <span className="truncate">{savedMsg}</span>
+            </span>
+          ) : (
+            <span className="text-ink-400">Save changes to apply your autopilot, proxy, and posting rules.</span>
+          )}
+        </div>
+        <button type="submit" disabled={saveMut.isPending} className="btn-primary shrink-0">
+          {saveMut.isPending ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              <span>Saving...</span>
+            </>
+          ) : (
+            <>
+              <Save className="h-4 w-4" />
+              <span>Save Settings</span>
+            </>
+          )}
+        </button>
+      </div>
     </form>
   );
 }

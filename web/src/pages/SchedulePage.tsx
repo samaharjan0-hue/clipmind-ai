@@ -53,8 +53,19 @@ export default function SchedulePage() {
               <Flame className="h-3.5 w-3.5" /> 24/7 Daily Target
             </div>
             <div className="text-white font-bold text-sm mt-0.5">
-              {settings?.daily_upload_limit ?? 8} uploads / 24h{" "}
-              <span className="text-[11px] font-normal text-violet-200/80">(5–10/day cadence)</span>
+              {(settings?.daily_upload_limit ?? 0) <= 0 ? (
+                <>
+                  Unlimited{" "}
+                  <span className="text-[11px] font-normal text-violet-200/80">
+                    (paced every {settings?.min_gap_hours ?? 2}h)
+                  </span>
+                </>
+              ) : (
+                <>
+                  {settings?.daily_upload_limit} uploads / 24h{" "}
+                  <span className="text-[11px] font-normal text-violet-200/80">(5–10/day cadence)</span>
+                </>
+              )}
             </div>
             <div className="text-[11px] text-ink-400 mt-0.5">
               {data.audience_timezone === "Asia/Kathmandu"

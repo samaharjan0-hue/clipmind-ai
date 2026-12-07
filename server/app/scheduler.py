@@ -48,6 +48,7 @@ def _is_quota_error(msg: str) -> bool:
     return (
         "quotaexceeded" in low
         or "uploadlimitexceeded" in low
+        or "exceeded the number of videos" in low
         or ("quota" in low and ("exceeded" in low or "limit" in low))
     )
 
@@ -124,19 +125,25 @@ def _auto_publish_ready_impl(user_id: str, force: bool) -> dict:
     if not force and now - _last(user_id, "quota_exceeded") < 2 * 3600:
         return {"published": 0, "failed": 0, "skipped": "quota_cooldown"}
 
-    daily_limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
-    day_start = now - 24 * 3600
-    act_uploads = db.one(
-        "SELECT COUNT(*) n FROM activity WHERE user_id=? AND kind='upload' AND created_at>?",
-        (user_id, day_start),
-    )["n"]
-    clip_uploads = db.one(
-        "SELECT COUNT(*) n FROM clips WHERE user_id=? AND youtube_id IS NOT NULL AND created_at>?",
-        (user_id, day_start),
-    )["n"]
-    remaining = max(0, daily_limit - max(act_uploads, clip_uploads))
-    if remaining <= 0:
-        return {"published": 0, "failed": 0, "skipped": "daily_limit_reached"}
+    raw_limit = int(s.get("daily_upload_limit", 0) or 0)
+    if raw_limit <= 0:
+        # 0 = Unlimited: no artificial ClipMind cap; process up to 10 clips per pass and
+        # let YouTube's own rolling 24h channel limit / API quota govern cleanly.
+        remaining = 10
+    else:
+        daily_limit = max(1, min(100, raw_limit))
+        day_start = now - 24 * 3600
+        act_uploads = db.one(
+            "SELECT COUNT(*) n FROM activity WHERE user_id=? AND kind='upload' AND created_at>?",
+            (user_id, day_start),
+        )["n"]
+        clip_uploads = db.one(
+            "SELECT COUNT(*) n FROM clips WHERE user_id=? AND youtube_id IS NOT NULL AND created_at>?",
+            (user_id, day_start),
+        )["n"]
+        remaining = max(0, daily_limit - max(act_uploads, clip_uploads))
+        if remaining <= 0:
+            return {"published": 0, "failed": 0, "skipped": "daily_limit_reached"}
 
     if force:
         clips = db.query(
@@ -163,11 +170,22 @@ def _auto_publish_ready_impl(user_id: str, force: bool) -> dict:
         except Exception as e:
             err_str = str(e)
             if _is_quota_error(err_str):
-                db.log_activity(
-                    user_id,
-                    "quota_exceeded",
-                    "YouTube API daily upload quota reached (quotaExceeded). Pausing auto-uploads until quota resets.",
-                )
+                low_err = err_str.lower()
+                if "exceeded the number of videos" in low_err or "uploadlimitexceeded" in low_err:
+                    q_msg = (
+                        "YouTube channel daily upload cap reached (uploadLimitExceeded). "
+                        "Clips stay ready and will auto-retry after a 2h cooldown once YouTube's rolling 24h window resets. "
+                        "Tip: enable Advanced Features in YouTube Studio -> Settings -> Channel -> Feature eligibility "
+                        "to raise YouTube's daily upload limit."
+                    )
+                else:
+                    q_msg = (
+                        "YouTube API daily upload quota reached (quotaExceeded). "
+                        "Clips stay ready and will auto-retry after a 2h cooldown once quota resets. "
+                        "Tip: enable Advanced Features in YouTube Studio -> Settings -> Channel -> Feature eligibility "
+                        "for higher channel upload limits."
+                    )
+                db.log_activity(user_id, "quota_exceeded", q_msg)
                 quota_hit = True
                 break
             failed += 1

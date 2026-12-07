@@ -712,11 +712,11 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
             />
           </div>
           <div>
-            <label className="label">Max Posts / Day</label>
+            <label className="label">Max Posts / Day (0 = Unlimited)</label>
             <input
               type="number"
-              min={1}
-              max={12}
+              min={0}
+              max={100}
               className="input"
               value={form.daily_upload_limit}
               onChange={(e) => set("daily_upload_limit", Number(e.target.value))}
@@ -779,11 +779,14 @@ export default function SettingsPage({ user }: { user: UserProfile }) {
           </div>
         </div>
         <div className="rounded-xl bg-violet-500/10 border border-violet-400/20 px-3.5 py-2.5 text-[11px] text-slate-300 leading-relaxed">
-          <strong className="text-violet-300">5–10 Uploads / 24h &amp; YouTube API Quota:</strong> Recommended target
-          is <strong className="text-white">5–10 posts/day</strong> (e.g. 3 Auto Videos/Day × 3 Clips/Video, Max Posts
-          8, Gap 1–2h). YouTube&apos;s default free Data API quota is{" "}
-          <strong className="text-white">10,000 units/day</strong> (~1,600 units per upload = ~6 uploads/day by
-          default). Request a free quota increase in Google Cloud Console to sustain 8–12 uploads/day.
+          <strong className="text-violet-300">Unlimited Uploads &amp; YouTube Channel Limits:</strong> Setting{" "}
+          <strong className="text-white">Max Posts / Day = 0</strong> removes ClipMind&apos;s artificial daily cap
+          (uploads are paced cleanly by <strong className="text-white">Gap Between Posts</strong> across peak hours).
+          Your uploads are still governed by YouTube&apos;s own rolling 24h channel upload limit and API quota
+          (default 10,000 units/day ≈ 6 uploads/day). To raise YouTube&apos;s daily channel upload cap, enable{" "}
+          <strong className="text-white">Advanced Features</strong> in{" "}
+          <em>YouTube Studio → Settings → Channel → Feature eligibility</em> — if YouTube temporarily hits its 24h cap,
+          ClipMind keeps clips ready and retries automatically once the window resets.
         </div>
       </div>
 

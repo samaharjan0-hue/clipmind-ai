@@ -264,6 +264,8 @@ def put_settings(body: dict, uid: str = Depends(current_user)):
               "min_views", "min_source_minutes", "max_source_minutes", "learning_hour"):
         if k in data:
             data[k] = int(data[k])
+    if "daily_upload_limit" in data:
+        data["daily_upload_limit"] = max(0, min(100, int(data["daily_upload_limit"])))
     if "min_gap_hours" in data:
         gap_val = max(1.0, min(24.0, float(data["min_gap_hours"])))
         data["min_gap_hours"] = int(gap_val) if gap_val.is_integer() else round(gap_val, 1)
@@ -542,8 +544,17 @@ def publish(cid: int, body: PublishIn, uid: str = Depends(current_user)):
     try:
         return pipeline.publish_clip(cid, body.when)
     except Exception as e:
-        db.update("clips", cid, error=str(e)[:500])
-        raise HTTPException(400, str(e))
+        err_str = str(e)
+        low = err_str.lower()
+        is_yt_limit = (
+            "quotaexceeded" in low
+            or "uploadlimitexceeded" in low
+            or "exceeded the number of videos" in low
+            or ("quota" in low and ("exceeded" in low or "limit" in low))
+        )
+        if not is_yt_limit:
+            db.update("clips", cid, error=err_str[:500])
+        raise HTTPException(400, err_str)
 
 
 @app.post("/api/clips/{cid}/drive")

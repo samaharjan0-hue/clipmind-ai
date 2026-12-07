@@ -182,13 +182,14 @@ def process_job(job_id: int) -> None:
                     if (
                         "quotaexceeded" in low
                         or "uploadlimitexceeded" in low
+                        or "exceeded the number of videos" in low
                         or ("quota" in low and ("exceeded" in low or "limit" in low))
                     ):
                         quota_hit = True
                         db.log_activity(
                             uid,
                             "quota_exceeded",
-                            "YouTube API daily upload quota reached (quotaExceeded). Remaining ready clips will auto-upload when quota resets.",
+                            "YouTube 24h upload limit reached — clips stay Ready and will auto-retry automatically when YouTube's rolling 24h window resets (enable Advanced Features in YouTube Studio to raise YouTube's daily cap).",
                         )
                     else:
                         db.update("clips", cid, error=err_str[:500])

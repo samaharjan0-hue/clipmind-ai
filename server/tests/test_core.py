@@ -611,6 +611,129 @@ class ClipMindCoreTests(unittest.TestCase):
             finally:
                 app.dependency_overrides.pop(current_user, None)
 
+    def test_unlimited_upload_limit_and_youtube_channel_cap_recovery(self) -> None:
+        # 1) Default daily_upload_limit is 0 (Unlimited)
+        self.assertEqual(config.DEFAULT_SETTINGS["daily_upload_limit"], 0)
+        self.assertTrue(
+            scheduler._is_quota_error("Google API 400: The user has exceeded the number of videos they may upload.")
+        )
+
+        # 2) Unlimited (daily_upload_limit=0) works cleanly in PUT /api/settings, peak.next_slot, and auto_publish_ready
+        uid = "test_user_unlimited_cap"
+        self._ensure_user(uid, "unlimited@example.com")
+        db.update("users", uid, channel_id="UC_UNLIMITED_NP")
+
+        client = TestClient(app)
+        app.dependency_overrides[current_user] = lambda: uid
+        try:
+            with mock.patch("app.main._bg"):
+                put_res = client.put(
+                    "/api/settings",
+                    json={
+                        "region": "NP",
+                        "timezone": "Asia/Kathmandu",
+                        "audience_timezone": "Asia/Kathmandu",
+                        "auto_upload": True,
+                        "daily_upload_limit": 0,
+                        "min_gap_hours": 1.5,
+                    },
+                )
+            self.assertEqual(put_res.status_code, 200)
+            self.assertEqual(put_res.json()["daily_upload_limit"], 0)
+        finally:
+            app.dependency_overrides.pop(current_user, None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            # Schedule 10 ready clips with daily_upload_limit=0 (no artificial cap, paced by min_gap_hours=1.5)
+            cids: list[int] = []
+            for idx in range(1, 6):
+                mp4 = tmp_dir / f"unlim_{idx}.mp4"
+                mp4.write_bytes(b"fake-mp4-bytes")
+                cids.append(
+                    db.execute(
+                        "INSERT INTO clips(user_id, video_id, source_title, title, description, hashtags, "
+                        "viral_score, file_path, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            uid,
+                            f"unlimVid00{idx}",
+                            f"Unlimited Source {idx}",
+                            f"Unlimited Short #{idx}",
+                            "Desc",
+                            json.dumps(["nepal"]),
+                            100 - idx,
+                            str(mp4),
+                            "ready",
+                            time.time(),
+                        ),
+                    )
+                )
+
+            slots_seen: list[datetime] = []
+
+            def _fake_upload(u_id, path, title, desc, tags, publish_at, made_for_kids=False, category_id="22"):
+                slots_seen.append(datetime.fromisoformat(publish_at.replace("Z", "+00:00")))
+                return f"yt_unlim_{len(slots_seen)}"
+
+            with mock.patch("app.google_api.upload_video", side_effect=_fake_upload), \
+                 mock.patch("app.google_api.sync_state_to_drive", return_value={"synced": False}):
+                res = scheduler.auto_publish_ready(uid, force=False)
+
+            self.assertEqual(res["published"], 5)
+            self.assertEqual(res["failed"], 0)
+            self.assertFalse(res["quota_exceeded"])
+            slots_sorted = sorted(slots_seen)
+            for a, b in zip(slots_sorted, slots_sorted[1:]):
+                self.assertGreaterEqual((b - a).total_seconds(), 1.5 * 3600)
+
+            # 3) YouTube channel 24h cap ("exceeded the number of videos") triggers recoverable cooldown
+            #    WITHOUT stamping permanent clips.error — clip remains status='ready' for auto-retry
+            cap_mp4 = tmp_dir / "cap_clip.mp4"
+            cap_mp4.write_bytes(b"fake-mp4-bytes")
+            cap_cid = db.execute(
+                "INSERT INTO clips(user_id, video_id, source_title, title, description, hashtags, "
+                "viral_score, file_path, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    uid,
+                    "capVid00001",
+                    "Cap Source",
+                    "Cap Short",
+                    "Desc",
+                    json.dumps(["nepal"]),
+                    99,
+                    str(cap_mp4),
+                    "ready",
+                    time.time(),
+                ),
+            )
+            yt_cap_err = google_api.GoogleApiError(
+                "Google API 400: The user has exceeded the number of videos they may upload."
+            )
+            with mock.patch("app.google_api.upload_video", side_effect=yt_cap_err):
+                cap_res = scheduler.auto_publish_ready(uid, force=False)
+
+            self.assertEqual(cap_res["published"], 0)
+            self.assertEqual(cap_res["failed"], 0)
+            self.assertTrue(cap_res["quota_exceeded"])
+
+            # Clip remains cleanly in status='ready' with error=None (never permanently poisoned)
+            cap_row = db.one("SELECT status, youtube_id, error FROM clips WHERE id=?", (cap_cid,))
+            self.assertEqual(cap_row["status"], "ready")
+            self.assertIsNone(cap_row["youtube_id"])
+            self.assertIsNone(cap_row["error"])
+
+            # Activity log explains YouTube Studio Advanced Features tip
+            act = db.one(
+                "SELECT message FROM activity WHERE user_id=? AND kind='quota_exceeded' ORDER BY id DESC LIMIT 1",
+                (uid,),
+            )
+            self.assertIsNotNone(act)
+            self.assertIn("Advanced Features", act["message"])
+
+            # Subsequent non-forced tick enters 2h cooldown cleanly without spamming YouTube API
+            cooldown_res = scheduler.auto_publish_ready(uid, force=False)
+            self.assertEqual(cooldown_res.get("skipped"), "quota_cooldown")
+
 
 if __name__ == "__main__":
     unittest.main()

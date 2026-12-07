@@ -97,7 +97,7 @@ DEFAULT_SETTINGS: dict = {
     "max_source_minutes": 90,
     "daily_videos": 3,
     "clips_per_video": 3,
-    "daily_upload_limit": 8,
+    "daily_upload_limit": 0,
     "min_gap_hours": 2,
     "clip_min_seconds": 20,
     "clip_max_seconds": 58,

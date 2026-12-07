@@ -162,9 +162,12 @@ def next_slot(user_id: str) -> datetime:
             taken.append(dt.astimezone(timezone.utc))
         except ValueError:
             continue
-    limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
+    raw_limit = int(s.get("daily_upload_limit", 0) or 0)
+    unlimited = raw_limit <= 0
+    limit = 0 if unlimited else max(1, min(100, raw_limit))
     gap = timedelta(hours=max(1.0, float(s.get("min_gap_hours", 2))))
-    eff_gap = min(gap, timedelta(hours=max(1.0, 20.0 / limit))) if limit >= 6 else gap
+    eff_gap = min(gap, timedelta(hours=max(1.0, 20.0 / limit))) if (not unlimited and limit >= 6) else gap
+    high_freq = unlimited or limit >= 6
 
     now = datetime.now(timezone.utc)
     now_local = now.astimezone(tz)
@@ -180,19 +183,22 @@ def next_slot(user_id: str) -> datetime:
     for step in range(4 * 24 * 10):
         t = start + timedelta(minutes=15 * step)
         local = t.astimezone(tz)
-        same_day = sum(1 for x in taken if x.astimezone(tz).date() == local.date())
-        if same_day >= limit or any(abs(x - t) < eff_gap for x in taken):
+        if not unlimited:
+            same_day = sum(1 for x in taken if x.astimezone(tz).date() == local.date())
+            if same_day >= limit:
+                continue
+        if any(abs(x - t) < eff_gap for x in taken):
             continue
         hours_from_now = (t - now).total_seconds() / 3600.0
         day_bucket = int(hours_from_now // 24)
         # Prefer prime slots inside the current 24h window before spilling into future days,
         # while avoiding deep-night hours (01:00-04:59) unless needed.
         tidy_bonus = 0.025 if local.minute == 0 else (0.012 if local.minute == 30 else 0.0)
-        # For high-frequency schedules (6-12/day), gently reward slots that pack cleanly at
+        # For high-frequency or unlimited schedules, gently reward slots that pack cleanly at
         # eff_gap spacing from an existing slot so dead zones don't push uploads into day +2.
         pack_bonus = (
             0.08
-            if limit >= 6 and taken and min(abs(x - t) for x in taken) <= pack_window
+            if high_freq and taken and min(abs(x - t) for x in taken) <= pack_window
             else 0.0
         )
         score = weights[slot_of(local)] + tidy_bonus + pack_bonus - 0.004 * hours_from_now - 0.75 * day_bucket
@@ -204,7 +210,7 @@ def next_slot(user_id: str) -> datetime:
     top = [o for o in options[:4] if best_score - o[0] <= 0.025]
     pick = random.choice(top) if len(top) > 1 and random.random() < 0.12 else options[0]
     chosen = pick[1]
-    if limit >= 6:
+    if high_freq:
         return chosen
     jittered = chosen + timedelta(minutes=random.randint(0, 10))
     if (

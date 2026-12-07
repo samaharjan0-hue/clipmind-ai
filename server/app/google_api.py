@@ -126,11 +126,23 @@ def upload_video(
         status.update({"privacyStatus": "private", "publishAt": publish_at_iso})
     else:
         status["privacyStatus"] = "public"
+    clean_title = (title or "Clip").replace("<", "").replace(">", "").strip()[:100] or "Clip"
+    clean_desc = (description or "").replace("<", "").replace(">", "")[:4900]
+    clean_tags: list[str] = []
+    total_tag_chars = 0
+    for raw_t in (tags if isinstance(tags, list) else []):
+        t = str(raw_t or "").lstrip("#").replace("<", "").replace(">", "").strip()[:30]
+        if not t or t in clean_tags:
+            continue
+        if len(clean_tags) >= 15 or total_tag_chars + len(t) > 450:
+            break
+        clean_tags.append(t)
+        total_tag_chars += len(t)
     body = {
         "snippet": {
-            "title": title[:100],
-            "description": description[:4900],
-            "tags": [t.lstrip("#")[:30] for t in tags][:15],
+            "title": clean_title,
+            "description": clean_desc,
+            "tags": clean_tags,
             "categoryId": category_id,
         },
         "status": status,
@@ -152,12 +164,14 @@ def upload_video(
                     "X-Upload-Content-Type": "video/mp4",
                     "X-Upload-Content-Length": str(size),
                 },
-                content=json.dumps(body),
+                content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                 timeout=60,
             )
             if init.status_code >= 400:
                 _check(init)
-            location = init.headers["Location"]
+            location = init.headers.get("Location") or init.headers.get("location")
+            if not location:
+                raise GoogleApiError("YouTube resumable upload did not return a Location URL.")
             with open(file_path, "rb") as f:
                 r = client.put(
                     location,
@@ -165,7 +179,11 @@ def upload_video(
                     content=f.read(),
                     timeout=900,
                 )
-            return _check(r)["id"]
+            data = _check(r)
+            yt_id = data.get("id")
+            if not yt_id:
+                raise GoogleApiError("YouTube upload finished without returning a video ID.")
+            return yt_id
     except ImportError as e:
         raise GoogleApiError("Upload SOCKS5 proxy requires 'socksio' (install httpx[socks]).") from e
     except httpx.HTTPError as e:
@@ -286,8 +304,11 @@ def sync_state_to_drive(user_id: str) -> dict:
             continue
         if init.status_code >= 400:
             _check(init)
+        loc = init.headers.get("Location") or init.headers.get("location")
+        if not loc:
+            raise GoogleApiError("Google Drive state upload did not return a Location URL.")
         r = httpx.put(
-            init.headers["Location"],
+            loc,
             headers={**h, "Content-Type": "application/json; charset=UTF-8"},
             content=payload,
             timeout=60,
@@ -354,9 +375,12 @@ def drive_upload(user_id: str, file_path: str, name: str) -> str:
                 db.update("users", user_id, drive_folder_id=None)
                 continue
             _check(init)
+        loc = init.headers.get("Location") or init.headers.get("location")
+        if not loc:
+            raise GoogleApiError("Google Drive upload did not return a Location URL.")
         with open(file_path, "rb") as f:
             r = httpx.put(
-                init.headers["Location"],
+                loc,
                 headers={**h, "Content-Type": "video/mp4"},
                 content=f.read(),
                 timeout=900,

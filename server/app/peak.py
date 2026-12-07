@@ -150,20 +150,25 @@ def next_slot(user_id: str) -> datetime:
     s = db.get_settings(user_id)
     tz = audience_tz(s)
     weights = slot_weights(user_id)
-    taken = [
-        datetime.fromisoformat(r["publish_at"].replace("Z", "+00:00"))
-        for r in db.query(
-            "SELECT publish_at FROM clips WHERE user_id=? AND publish_at IS NOT NULL AND status IN ('scheduled','published')",
-            (user_id,),
-        )
-    ]
+    taken: list[datetime] = []
+    for r in db.query(
+        "SELECT publish_at FROM clips WHERE user_id=? AND publish_at IS NOT NULL AND status IN ('scheduled','published')",
+        (user_id,),
+    ):
+        try:
+            dt = datetime.fromisoformat(str(r["publish_at"]).replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            taken.append(dt.astimezone(timezone.utc))
+        except ValueError:
+            continue
     limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
     gap = timedelta(hours=max(1.0, float(s.get("min_gap_hours", 2))))
     eff_gap = min(gap, timedelta(hours=max(1.0, 20.0 / limit))) if limit >= 6 else gap
 
     now = datetime.now(timezone.utc)
     now_local = now.astimezone(tz)
-    base_local = now_local + timedelta(minutes=20)
+    base_local = now_local + timedelta(minutes=30)
     rem = base_local.minute % 15
     if rem:
         base_local = base_local + timedelta(minutes=15 - rem)

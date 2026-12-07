@@ -98,6 +98,92 @@ def run_learning(user_id: str) -> dict | None:
     return _guard(f"learn:{user_id}", learning.run_learning, user_id)
 
 
+def _auto_publish_ready_impl(user_id: str, force: bool) -> dict:
+    s = db.get_settings(user_id)
+    if not force and not s.get("auto_upload"):
+        return {"published": 0, "failed": 0, "skipped": "auto_upload_off"}
+
+    now = time.time()
+    user = db.one("SELECT channel_id FROM users WHERE id=?", (user_id,))
+    channel_id = (user or {}).get("channel_id")
+    if not channel_id:
+        try:
+            ch = google_api.refresh_channel(user_id)
+            channel_id = (ch or {}).get("id")
+        except Exception as e:
+            log.warning("refresh_channel before auto-publish failed for %s: %s", user_id, e)
+        if not channel_id:
+            if force or now - _last(user_id, "no_channel") > 6 * 3600:
+                db.log_activity(
+                    user_id,
+                    "no_channel",
+                    "Cannot auto-post clips: no YouTube channel is linked to this Google account yet.",
+                )
+            return {"published": 0, "failed": 0, "skipped": "no_channel"}
+
+    if not force and now - _last(user_id, "quota_exceeded") < 2 * 3600:
+        return {"published": 0, "failed": 0, "skipped": "quota_cooldown"}
+
+    daily_limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
+    day_start = now - 24 * 3600
+    act_uploads = db.one(
+        "SELECT COUNT(*) n FROM activity WHERE user_id=? AND kind='upload' AND created_at>?",
+        (user_id, day_start),
+    )["n"]
+    clip_uploads = db.one(
+        "SELECT COUNT(*) n FROM clips WHERE user_id=? AND youtube_id IS NOT NULL AND created_at>?",
+        (user_id, day_start),
+    )["n"]
+    remaining = max(0, daily_limit - max(act_uploads, clip_uploads))
+    if remaining <= 0:
+        return {"published": 0, "failed": 0, "skipped": "daily_limit_reached"}
+
+    if force:
+        clips = db.query(
+            "SELECT id FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL "
+            "ORDER BY viral_score DESC LIMIT ?",
+            (user_id, remaining),
+        )
+    else:
+        clips = db.query(
+            "SELECT id FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL "
+            "AND error IS NULL ORDER BY viral_score DESC LIMIT ?",
+            (user_id, remaining),
+        )
+
+    published = 0
+    failed = 0
+    quota_hit = False
+    for c in clips:
+        if force:
+            db.update("clips", c["id"], error=None)
+        try:
+            pipeline.publish_clip(c["id"], "peak")
+            published += 1
+        except Exception as e:
+            err_str = str(e)
+            if _is_quota_error(err_str):
+                db.log_activity(
+                    user_id,
+                    "quota_exceeded",
+                    "YouTube API daily upload quota reached (quotaExceeded). Pausing auto-uploads until quota resets.",
+                )
+                quota_hit = True
+                break
+            failed += 1
+            db.update("clips", c["id"], error=err_str[:500])
+            log.warning("Auto-publish clip %s failed: %s", c["id"], err_str[:200])
+    return {"published": published, "failed": failed, "quota_exceeded": quota_hit}
+
+
+def auto_publish_ready(user_id: str, force: bool = False) -> dict:
+    """Publish/schedule ready clips at peak time while respecting daily quota."""
+    res = _guard(f"pub:{user_id}", _auto_publish_ready_impl, user_id, force)
+    if res is None:
+        return {"published": 0, "failed": 0, "skipped": "busy"}
+    return res
+
+
 def _last(user_id: str, kind: str) -> float:
     r = db.one("SELECT MAX(created_at) t FROM activity WHERE user_id=? AND kind=?", (user_id, kind))
     return (r or {}).get("t") or 0
@@ -145,39 +231,7 @@ def _tick_user(uid: str, channel_id: str | None) -> None:
     # 3) automation mode: AI decides which videos to clip (skipping already-clipped videos)
     auto_pick_if_needed(uid)
     # 4) auto-post ready clips at peak time while respecting daily_upload_limit & YouTube quota
-    if s.get("auto_upload") and channel_id:
-        if now - _last(uid, "quota_exceeded") < 2 * 3600:
-            return
-        daily_limit = max(1, min(12, int(s.get("daily_upload_limit", 8))))
-        day_start = now - 24 * 3600
-        act_uploads = db.one(
-            "SELECT COUNT(*) n FROM activity WHERE user_id=? AND kind='upload' AND created_at>?",
-            (uid, day_start),
-        )["n"]
-        clip_uploads = db.one(
-            "SELECT COUNT(*) n FROM clips WHERE user_id=? AND youtube_id IS NOT NULL AND created_at>?",
-            (uid, day_start),
-        )["n"]
-        remaining = max(0, daily_limit - max(act_uploads, clip_uploads))
-        if remaining <= 0:
-            return
-        for c in db.query(
-            "SELECT id FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL "
-            "AND error IS NULL ORDER BY viral_score DESC LIMIT ?",
-            (uid, min(remaining, 3)),
-        ):
-            try:
-                pipeline.publish_clip(c["id"], "peak")
-            except Exception as e:
-                err_str = str(e)
-                if _is_quota_error(err_str):
-                    db.log_activity(
-                        uid,
-                        "quota_exceeded",
-                        "YouTube API daily upload quota reached (quotaExceeded). Pausing auto-uploads until quota resets.",
-                    )
-                    break
-                db.update("clips", c["id"], error=err_str[:500])
+    auto_publish_ready(uid, force=False)
 
 
 def refresh_stats() -> None:

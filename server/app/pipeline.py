@@ -8,7 +8,7 @@ import logging
 import shutil
 import time
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from . import db, google_api, peak
@@ -153,17 +153,46 @@ def process_job(job_id: int) -> None:
 
         _set(job_id, "publishing", 92, "Saving & scheduling clips")
         user = db.one("SELECT channel_id FROM users WHERE id=?", (uid,))
+        channel_id = (user or {}).get("channel_id")
+        if s.get("auto_upload") and not channel_id:
+            try:
+                ch = google_api.refresh_channel(uid)
+                channel_id = (ch or {}).get("id")
+            except Exception as e:
+                log.warning("Channel refresh before auto-upload failed: %s", e)
+            if not channel_id:
+                db.log_activity(
+                    uid,
+                    "error",
+                    "Auto-upload skipped: no YouTube channel linked to your Google account. Click 'Refresh Channel' in Settings.",
+                )
+        quota_hit = False
         for cid in made:
             if s.get("drive_backup"):
                 try:
                     backup_to_drive(cid)
                 except Exception as e:
                     log.warning("Drive backup failed: %s", e)
-            if s.get("auto_upload") and user and user["channel_id"]:
+            if s.get("auto_upload") and channel_id and not quota_hit:
                 try:
                     publish_clip(cid, "peak")
                 except Exception as e:
-                    db.update("clips", cid, error=str(e)[:500])
+                    err_str = str(e)
+                    low = err_str.lower()
+                    if (
+                        "quotaexceeded" in low
+                        or "uploadlimitexceeded" in low
+                        or ("quota" in low and ("exceeded" in low or "limit" in low))
+                    ):
+                        quota_hit = True
+                        db.log_activity(
+                            uid,
+                            "quota_exceeded",
+                            "YouTube API daily upload quota reached (quotaExceeded). Remaining ready clips will auto-upload when quota resets.",
+                        )
+                    else:
+                        db.update("clips", cid, error=err_str[:500])
+                        db.log_activity(uid, "error", f"Auto-upload failed for clip #{cid}: {err_str[:220]}")
         if job["candidate_id"]:
             db.update("candidates", job["candidate_id"], status="clipped")
         vid = info.get("id") or job.get("video_id")
@@ -234,16 +263,26 @@ def publish_clip(clip_id: int, when: str = "peak") -> dict:
     s = db.get_settings(uid)
     local_mp4 = ensure_local_clip(clip)
     publish_at: str | None
+    now_utc = datetime.now(timezone.utc)
     if when == "now":
         publish_at = None
     elif when == "peak":
-        publish_at = peak.next_slot(uid).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        slot_utc = peak.next_slot(uid).astimezone(timezone.utc)
+        min_future = now_utc + timedelta(minutes=5)
+        if slot_utc < min_future:
+            slot_utc = min_future
+        publish_at = slot_utc.strftime("%Y-%m-%dT%H:%M:%S.000Z")
     else:
         dt = datetime.fromisoformat(when.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        publish_at = dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        dt_utc = dt.astimezone(timezone.utc)
+        if dt_utc <= now_utc + timedelta(minutes=2):
+            raise ValueError("Scheduled publish time must be at least a few minutes in the future.")
+        publish_at = dt_utc.strftime("%Y-%m-%dT%H:%M:%S.000Z")
     tags = db.loads(clip["hashtags"], [])
+    if not isinstance(tags, list):
+        tags = []
     yt_id = google_api.upload_video(
         uid, str(local_mp4), clip["title"], build_description(clip, s), tags,
         publish_at, made_for_kids=bool(s.get("made_for_kids")),

@@ -271,6 +271,8 @@ def put_settings(body: dict, uid: str = Depends(current_user)):
     if s["clip_min_seconds"] >= s["clip_max_seconds"]:
         db.save_settings(uid, {"clip_min_seconds": max(5, s["clip_max_seconds"] - 10)})
     _bg(google_api.sync_state_to_drive, uid)
+    if s.get("auto_upload"):
+        _bg(scheduler.auto_publish_ready, uid, user_id=uid, err_kind="error")
     return get_settings(uid)
 
 
@@ -517,6 +519,21 @@ def edit_clip(cid: int, body: dict, uid: str = Depends(current_user)):
 
 class PublishIn(BaseModel):
     when: str = "peak"
+
+
+@app.post("/api/clips/publish-all")
+def publish_all_ready(uid: str = Depends(current_user)):
+    ready_cnt = db.one(
+        "SELECT COUNT(*) n FROM clips WHERE user_id=? AND status='ready' AND youtube_id IS NULL",
+        (uid,),
+    )["n"]
+    if ready_cnt > 0:
+        db.execute(
+            "UPDATE clips SET error=NULL WHERE user_id=? AND status='ready' AND youtube_id IS NULL",
+            (uid,),
+        )
+        _bg(scheduler.auto_publish_ready, uid, True, user_id=uid, err_kind="error")
+    return {"started": True, "queued": ready_cnt}
 
 
 @app.post("/api/clips/{cid}/publish")

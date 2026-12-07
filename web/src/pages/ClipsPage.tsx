@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  AlertCircle,
   CalendarClock,
   Check,
+  CheckCircle2,
   Download,
   Edit3,
   ExternalLink,
@@ -16,7 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, apiUrl, Clip, fmtDateTime, fmtDuration, fmtNumber, Job } from "../api";
+import { api, apiUrl, Clip, fmtDateTime, fmtDuration, fmtNumber, Job, Settings } from "../api";
 
 export default function ClipsPage() {
   const [filter, setFilter] = useState<string>("");
@@ -25,7 +27,8 @@ export default function ClipsPage() {
   const [description, setDescription] = useState("");
   const [hashtags, setHashtags] = useState("");
   const [customWhen, setCustomWhen] = useState<Record<number, string>>({});
-  const [toast, setToast] = useState("");
+  const [clipErrors, setClipErrors] = useState<Record<number, string>>({});
+  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null);
   const qc = useQueryClient();
 
   const { data: clips = [], isLoading } = useQuery<Clip[]>({
@@ -40,29 +43,85 @@ export default function ClipsPage() {
     refetchInterval: 2000,
   });
 
-  const publishMut = useMutation({
-    mutationFn: ({ id, when }: { id: number; when: string }) =>
-      api(`/api/clips/${id}/publish`, { method: "POST", body: JSON.stringify({ when }) }),
-    onSuccess: (_res, vars) => {
-      setToast(
-        vars.when === "now"
-          ? "Uploaded and published live on your YouTube channel!"
-          : "Uploaded to YouTube and scheduled for peak viewer time!"
-      );
+  const { data: settings } = useQuery<Settings>({
+    queryKey: ["settings"],
+    queryFn: () => api("/api/settings"),
+  });
+
+  const autoPostMut = useMutation({
+    mutationFn: (auto_upload: boolean) =>
+      api<Settings>("/api/settings", { method: "PUT", body: JSON.stringify({ auto_upload }) }),
+    onSuccess: (updated) => {
+      qc.setQueryData(["settings"], updated);
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      qc.invalidateQueries({ queryKey: ["clips"] });
+      setToast({
+        ok: true,
+        text: updated.auto_upload
+          ? "Auto-Post to YouTube is now ON — ready clips will schedule automatically at peak time."
+          : "Auto-Post to YouTube is now OFF (manual posting only).",
+      });
+    },
+    onError: (e: Error) => setToast({ ok: false, text: `Could not update Auto-Post: ${e.message}` }),
+  });
+
+  const publishAllMut = useMutation({
+    mutationFn: () =>
+      api<{ started: boolean; queued: number }>("/api/clips/publish-all", { method: "POST" }),
+    onSuccess: (res) => {
+      const n = res?.queued ?? 0;
+      setToast({
+        ok: true,
+        text:
+          n > 0
+            ? `Auto-scheduling ${n} ready ${n === 1 ? "clip" : "clips"} at peak viewer time in the background...`
+            : "All ready clips are already scheduled or uploaded.",
+      });
       qc.invalidateQueries({ queryKey: ["clips"] });
       qc.invalidateQueries({ queryKey: ["schedule"] });
       qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
-    onError: (e: Error) => setToast(`Upload failed: ${e.message}`),
+    onError: (e: Error) => setToast({ ok: false, text: `Auto-schedule failed: ${e.message}` }),
+  });
+
+  const publishMut = useMutation({
+    mutationFn: ({ id, when }: { id: number; when: string }) =>
+      api(`/api/clips/${id}/publish`, { method: "POST", body: JSON.stringify({ when }) }),
+    onMutate: (vars) => {
+      setClipErrors((prev) => {
+        if (!prev[vars.id]) return prev;
+        const next = { ...prev };
+        delete next[vars.id];
+        return next;
+      });
+    },
+    onSuccess: (_res, vars) => {
+      setToast({
+        ok: true,
+        text:
+          vars.when === "now"
+            ? "Uploaded and published live on your YouTube channel!"
+            : "Uploaded to YouTube and scheduled for peak viewer time!",
+      });
+      qc.invalidateQueries({ queryKey: ["clips"] });
+      qc.invalidateQueries({ queryKey: ["schedule"] });
+      qc.invalidateQueries({ queryKey: ["dashboard"] });
+      qc.invalidateQueries({ queryKey: ["history"] });
+    },
+    onError: (e: Error, vars) => {
+      setClipErrors((prev) => ({ ...prev, [vars.id]: e.message }));
+      setToast({ ok: false, text: `Upload failed: ${e.message}` });
+      qc.invalidateQueries({ queryKey: ["clips"] });
+    },
   });
 
   const driveMut = useMutation({
     mutationFn: (id: number) => api(`/api/clips/${id}/drive`, { method: "POST" }),
     onSuccess: () => {
-      setToast("Saved clip to your Gmail Google Drive (ClipMind AI Clips folder).");
+      setToast({ ok: true, text: "Saved clip to your Gmail Google Drive (ClipMind AI Clips folder)." });
       qc.invalidateQueries({ queryKey: ["clips"] });
     },
-    onError: (e: Error) => setToast(`Drive backup failed: ${e.message}`),
+    onError: (e: Error) => setToast({ ok: false, text: `Drive backup failed: ${e.message}` }),
   });
 
   const editMut = useMutation({
@@ -70,7 +129,7 @@ export default function ClipsPage() {
       api(`/api/clips/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
     onSuccess: () => {
       setEditing(null);
-      setToast("Clip details updated.");
+      setToast({ ok: true, text: "Clip details updated." });
       qc.invalidateQueries({ queryKey: ["clips"] });
     },
   });
@@ -98,6 +157,8 @@ export default function ClipsPage() {
   }
 
   const recentJobs = jobs.slice(0, 6);
+  const readyClips = clips.filter((c) => c.status === "ready" && !c.youtube_id);
+  const autoPostOn = Boolean(settings?.auto_upload);
 
   return (
     <div className="space-y-6">
@@ -133,10 +194,77 @@ export default function ClipsPage() {
       </div>
 
       {toast && (
-        <div className="rounded-xl bg-violet-500/15 border border-violet-400/25 px-4 py-2.5 text-xs text-violet-200 flex items-center justify-between gap-2">
-          <span>{toast}</span>
-          <button onClick={() => setToast("")}>
+        <div
+          className={`rounded-xl px-4 py-2.5 text-xs flex items-center justify-between gap-2 border ${
+            toast.ok
+              ? "bg-emerald-500/15 border-emerald-400/25 text-emerald-200"
+              : "bg-red-500/15 border-red-400/25 text-red-200"
+          }`}
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            {toast.ok ? (
+              <CheckCircle2 className="h-4 w-4 shrink-0" />
+            ) : (
+              <AlertCircle className="h-4 w-4 shrink-0" />
+            )}
+            <span className="break-words">{toast.text}</span>
+          </span>
+          <button onClick={() => setToast(null)} className="shrink-0 p-0.5 hover:bg-white/10 rounded">
             <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Ready Clips Auto-Schedule Banner */}
+      {readyClips.length > 0 && (
+        <div className="rounded-2xl border border-violet-400/25 bg-gradient-to-r from-violet-500/15 via-ink-800/90 to-pink-500/10 p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-sm text-white">
+                {readyClips.length} {readyClips.length === 1 ? "clip is" : "clips are"} ready to post to YouTube
+              </span>
+              <button
+                type="button"
+                onClick={() => autoPostMut.mutate(!autoPostOn)}
+                disabled={autoPostMut.isPending}
+                title="Click to toggle automatic YouTube peak-time posting in Settings"
+                className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                  autoPostOn
+                    ? "bg-emerald-500/20 border-emerald-400/30 text-emerald-300 hover:bg-emerald-500/30"
+                    : "bg-amber-500/20 border-amber-400/30 text-amber-200 hover:bg-amber-500/30"
+                }`}
+              >
+                {autoPostMut.isPending ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${autoPostOn ? "bg-emerald-400" : "bg-amber-400"}`}
+                  />
+                )}
+                <span>Auto-Post: {autoPostOn ? "ON" : "OFF"}</span>
+              </button>
+            </div>
+            <p className="text-xs text-ink-400">
+              Schedule all ready clips onto your YouTube channel at optimal peak viewer hours in one click.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => publishAllMut.mutate()}
+            disabled={publishAllMut.isPending}
+            className="btn-primary text-xs shrink-0"
+          >
+            {publishAllMut.isPending ? (
+              <>
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Scheduling...</span>
+              </>
+            ) : (
+              <>
+                <CalendarClock className="h-4 w-4" />
+                <span>Auto-Schedule All Ready at Peak Time</span>
+              </>
+            )}
           </button>
         </div>
       )}
@@ -223,8 +351,13 @@ export default function ClipsPage() {
         </div>
       ) : (
         <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-6">
-          {clips.map((c) => (
-            <div key={c.id} className="card p-0 overflow-hidden flex flex-col">
+          {clips.map((c) => {
+            const isPublishingThis = publishMut.isPending && publishMut.variables?.id === c.id;
+            const publishingWhen = isPublishingThis ? publishMut.variables?.when : null;
+            const displayError = clipErrors[c.id] || c.error;
+
+            return (
+              <div key={c.id} className="card p-0 overflow-hidden flex flex-col">
               {/* Video Player */}
               <div className="relative bg-black flex items-center justify-center max-h-[420px]">
                 <video
@@ -293,9 +426,10 @@ export default function ClipsPage() {
 
                 {c.why && <p className="text-xs text-ink-400 line-clamp-2">{c.why}</p>}
 
-                {c.error && (
-                  <div className="rounded-lg bg-red-500/15 border border-red-500/25 p-2 text-[11px] text-red-200">
-                    {c.error}
+                {displayError && (
+                  <div className="rounded-lg bg-red-500/15 border border-red-500/25 p-2 text-[11px] text-red-200 flex items-start gap-1.5">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span className="break-words">{displayError}</span>
                   </div>
                 )}
 
@@ -332,25 +466,43 @@ export default function ClipsPage() {
                         disabled={publishMut.isPending}
                         className="btn-primary text-xs py-2"
                       >
-                        <CalendarClock className="h-3.5 w-3.5" />
-                        <span>Post Peak Time</span>
+                        {publishingWhen === "peak" ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>Scheduling...</span>
+                          </>
+                        ) : (
+                          <>
+                            <CalendarClock className="h-3.5 w-3.5" />
+                            <span>Post Peak Time</span>
+                          </>
+                        )}
                       </button>
                       <button
                         onClick={() => publishMut.mutate({ id: c.id, when: "now" })}
                         disabled={publishMut.isPending}
                         className="btn-ghost text-xs py-2"
                       >
-                        <Send className="h-3.5 w-3.5" />
-                        <span>Post Now</span>
+                        {publishingWhen === "now" ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            <span>Posting...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Send className="h-3.5 w-3.5" />
+                            <span>Post Now</span>
+                          </>
+                        )}
                       </button>
                     </div>
                   )}
 
                   {!c.youtube_id && (
-                    <div className="flex gap-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0">
                       <input
                         type="datetime-local"
-                        className="input py-1 text-[11px]"
+                        className="input min-w-0 flex-1 py-1 text-[11px]"
                         value={customWhen[c.id] || ""}
                         onChange={(e) => setCustomWhen({ ...customWhen, [c.id]: e.target.value })}
                       />
@@ -364,7 +516,11 @@ export default function ClipsPage() {
                         }
                         className="btn-ghost py-1 px-2.5 text-[11px] shrink-0"
                       >
-                        Schedule
+                        {publishingWhen && publishingWhen !== "peak" && publishingWhen !== "now" ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          "Schedule"
+                        )}
                       </button>
                     </div>
                   )}
@@ -407,7 +563,8 @@ export default function ClipsPage() {
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

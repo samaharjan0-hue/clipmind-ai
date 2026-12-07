@@ -102,7 +102,7 @@ DEFAULT_SETTINGS: dict = {
     "clip_min_seconds": 20,
     "clip_max_seconds": 58,
     "format": "short",
-    "auto_upload": False,
+    "auto_upload": True,
     "drive_backup": False,
     "discovery_interval_hours": 6,
     "learning_hour": 5,

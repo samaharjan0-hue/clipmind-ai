@@ -515,6 +515,102 @@ class ClipMindCoreTests(unittest.TestCase):
         self.assertTrue(scheduler._is_quota_error("uploadLimitExceeded: user has exceeded the number of videos"))
         self.assertFalse(scheduler._is_quota_error("Temporary network timeout"))
 
+    def test_auto_publish_ready_and_publish_all_endpoint(self) -> None:
+        # 1) Hands-free auto_upload defaults to True
+        self.assertTrue(config.DEFAULT_SETTINGS["auto_upload"])
+
+        uid = "test_user_autopub"
+        self._ensure_user(uid, "autopub@example.com")
+        db.update("users", uid, channel_id="UC_TEST_NEPAL_123")
+        db.save_settings(
+            uid,
+            {
+                "region": "NP",
+                "timezone": "Asia/Kathmandu",
+                "audience_timezone": "Asia/Kathmandu",
+                "auto_upload": True,
+                "daily_upload_limit": 2,
+                "min_gap_hours": 2,
+            },
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            clip_ids: list[int] = []
+            for idx, score in enumerate((95, 88, 72), start=1):
+                mp4 = tmp_dir / f"clip_{idx}.mp4"
+                mp4.write_bytes(b"fake-mp4-content")
+                cid = db.execute(
+                    "INSERT INTO clips(user_id, video_id, source_title, title, description, hashtags, "
+                    "viral_score, file_path, status, created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        uid,
+                        f"srcVid0000{idx}",
+                        f"Source Video {idx}",
+                        f"Viral Short #{idx}",
+                        "Auto description",
+                        json.dumps(["nepal", "shorts"]),
+                        score,
+                        str(mp4),
+                        "ready",
+                        time.time(),
+                    ),
+                )
+                clip_ids.append(cid)
+
+            # Mark the lowest-score clip with a transient error to test force=False vs force=True
+            db.update("clips", clip_ids[2], error="transient network glitch")
+
+            uploaded_calls: list[dict] = []
+
+            def _fake_upload(u_id, path, title, desc, tags, publish_at, made_for_kids=False, category_id="22"):
+                uploaded_calls.append({"uid": u_id, "title": title, "publish_at": publish_at})
+                return f"yt_sched_{len(uploaded_calls)}"
+
+            now_utc = datetime.now(timezone.utc)
+            with mock.patch("app.google_api.upload_video", side_effect=_fake_upload), \
+                 mock.patch("app.google_api.sync_state_to_drive", return_value={"synced": False}):
+                res = scheduler.auto_publish_ready(uid, force=False)
+
+            self.assertEqual(res["published"], 2)
+            self.assertEqual(res["failed"], 0)
+            self.assertEqual(len(uploaded_calls), 2)
+            # Highest viral_score clips uploaded first, respecting daily_upload_limit=2
+            self.assertEqual([c["title"] for c in uploaded_calls], ["Viral Short #1", "Viral Short #2"])
+
+            for cid, call in zip(clip_ids[:2], uploaded_calls):
+                row = db.one("SELECT status, youtube_id, publish_at FROM clips WHERE id=?", (cid,))
+                self.assertEqual(row["status"], "scheduled")
+                self.assertIsNotNone(row["youtube_id"])
+                self.assertTrue(call["publish_at"].endswith(".000Z"))
+                dt = datetime.fromisoformat(call["publish_at"].replace("Z", "+00:00"))
+                # Must be at least 25+ minutes in the future so YouTube never rejects publishAt
+                self.assertGreaterEqual((dt - now_utc).total_seconds(), 25 * 60)
+
+            # Third clip was left ready because daily_upload_limit=2 was reached
+            third = db.one("SELECT status, youtube_id, error FROM clips WHERE id=?", (clip_ids[2],))
+            self.assertEqual(third["status"], "ready")
+            self.assertIsNone(third["youtube_id"])
+            self.assertEqual(third["error"], "transient network glitch")
+
+            # 2) POST /api/clips/publish-all clears transient error, queues ready clips, and calls auto_publish_ready
+            client = TestClient(app)
+            app.dependency_overrides[current_user] = lambda: uid
+            try:
+                with mock.patch("app.main._bg") as mock_bg:
+                    resp = client.post("/api/clips/publish-all")
+                self.assertEqual(resp.status_code, 200)
+                self.assertEqual(resp.json(), {"started": True, "queued": 1})
+                # Error cleared on remaining ready clip
+                third_after = db.one("SELECT error FROM clips WHERE id=?", (clip_ids[2],))
+                self.assertIsNone(third_after["error"])
+                mock_bg.assert_called_once()
+                self.assertIs(mock_bg.call_args.args[0], scheduler.auto_publish_ready)
+                self.assertEqual(mock_bg.call_args.args[1], uid)
+                self.assertTrue(mock_bg.call_args.args[2])
+            finally:
+                app.dependency_overrides.pop(current_user, None)
+
 
 if __name__ == "__main__":
     unittest.main()

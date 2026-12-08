@@ -5,7 +5,8 @@ httpx[socks]>=0.28
 itsdangerous>=2.2
 python-dotenv>=1.0
 google-genai>=1.0
-yt-dlp[default]>=2026.1.1
+# Pinned to 2026.11.23: 2026.12.6 has an upstream UnboundLocalError ('new_player_ytcfg')
+yt-dlp[default]==2026.11.23
 imageio-ffmpeg>=0.5
 apscheduler>=3.10,<4
 tzdata>=2024.1

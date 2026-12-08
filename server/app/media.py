@@ -214,15 +214,16 @@ def download(
     )
     info = None
     last_err: Exception | None = None
-    # On low-RAM cloud containers (Render 512MB), prefer lightweight 480p H.264 first
+    # Always prefer crisp 720p/1080p H.264 (avc1) + M4A for sharp HD clips
     cloud = bool(os.getenv("RENDER") or os.getenv("FAST_RENDER", "").lower() in ("1", "true", "yes"))
     fmt_selector = (
-        "bv*[height<=480][vcodec^=avc1]+ba[ext=m4a]/"
         "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
-        "bv*[height<=720]+ba/b[height<=720]/b/best"
+        "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/"
+        "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
+        "bv*[height<=1080]+ba/bv*+ba/b/best"
         if cloud
         else (
-            "bv*[height<=720][vcodec^=avc1]+ba[ext=m4a]/"
+            "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/"
             "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/"
             "bv*[height<=1080]+ba/bv*+ba/b[height<=1080]/b/best"
         )

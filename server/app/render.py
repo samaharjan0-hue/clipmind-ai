@@ -56,14 +56,16 @@ def render_clip(
     short = fmt == "short"
     cloud = _cloud_mode()
     if short:
-        # 480x854 @ 20fps on Render 0.15 CPU renders ~4x faster & stays <180MB RAM
-        W, H = (480, 854) if cloud else (1080, 1920)
+        # Sharp HD 720x1280 on Render 512MB (stays ~220MB RAM with zero-lookahead x264),
+        # Full HD 1080x1920 locally on PC.
+        W, H = (720, 1280) if cloud else (1080, 1920)
     else:
-        W, H = (854, 480) if cloud else (1920, 1080)
-    fps = 20 if cloud else 30
-    preset = "ultrafast" if cloud else "veryfast"
-    crf = "27" if cloud else "21"
+        W, H = (1280, 720) if cloud else (1920, 1080)
+    fps = 25 if cloud else 30
+    preset = "superfast" if cloud else "veryfast"
+    crf = "21" if cloud else "19"
     threads = "1" if cloud else "2"
+    audio_br = "160k" if cloud else "192k"
 
     start, dur = clip["start"], round(clip["end"] - clip["start"], 2)
     rel_words = [
@@ -78,13 +80,13 @@ def render_clip(
     subs = f"ass={_filter_path(ass, workdir)}:fontsdir={_filter_path(FONTS_DIR, workdir)}"
 
     if cloud:
-        # Single-pass lightweight filtergraph (zero split/boxblur/overlay overhead on 0.15 CPU!)
+        # Single-pass HD 720p pipeline (bicubic scaling + crf 21 + zero-lookahead x264 = sharp & OOM-safe)
         bg_hex = style.get("bg", "#101018").lstrip("#")
         if layout == "center_crop":
-            geom = f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={W}:{H}"
+            geom = f"scale={W}:{H}:force_original_aspect_ratio=increase:flags=bicubic,crop={W}:{H}"
         else:
             geom = (
-                f"scale={W}:{H}:force_original_aspect_ratio=decrease:{div}:flags=fast_bilinear,"
+                f"scale={W}:{H}:force_original_aspect_ratio=decrease:{div}:flags=bicubic,"
                 f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{bg_hex}"
             )
         vf = f"{geom},setsar=1,fps={fps},{subs}"
@@ -97,7 +99,7 @@ def render_clip(
                 "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
                 "-x264-params", "rc-lookahead=0:ref=1:bframes=0:threads=1",
                 "-threads", threads, "-max_muxing_queue_size", "256",
-                "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+                "-c:a", "aac", "-b:a", audio_br, "-ar", "48000",
                 "-movflags", "+faststart", "-shortest",
                 str(out_path),
             ],
@@ -155,7 +157,7 @@ def render_clip(
             "-af", AUDIO_CHAIN_LOCAL,
             "-c:v", "libx264", "-preset", preset, "-crf", crf, "-pix_fmt", "yuv420p",
             "-threads", threads, "-max_muxing_queue_size", "256",
-            "-c:a", "aac", "-b:a", "128k", "-ar", "48000",
+            "-c:a", "aac", "-b:a", audio_br, "-ar", "48000",
             "-movflags", "+faststart", "-shortest",
             str(out_path),
         ],
